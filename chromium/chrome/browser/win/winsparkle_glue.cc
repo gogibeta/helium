@@ -628,7 +628,7 @@ bool MaybeElevateSystemUpdateOnRelaunch() {
   base::CommandLine helper_args(base::CommandLine::NO_PROGRAM);
   helper_args.AppendSwitchPath("payload",
                                base::FilePath(PendingSystemPayload()));
-  helper_args.AppendSwitchNative(L"signature", PendingSystemSignature());
+  helper_args.AppendSwitchNative("signature", PendingSystemSignature());
   helper_args.AppendSwitchASCII(
       "wait-pid", base::NumberToString(
           static_cast<int64_t>(::GetCurrentProcessId())));
