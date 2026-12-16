@@ -61,12 +61,16 @@ base::DictValue HeliumCrashReportingHandler::CreateState() const {
 
 void HeliumCrashReportingHandler::HandleGetState(const base::ListValue& args) {
   AllowJavascript();
-  CHECK_EQ(args.size(), 1u);
+  if (args.size() != 1u || !args[0].is_string()) {
+    return;
+  }
   ResolveJavascriptCallback(args[0], CreateState());
 }
 
 void HeliumCrashReportingHandler::HandleSetMode(const base::ListValue& args) {
-  CHECK_EQ(args.size(), 1u);
+  if (args.size() != 1u || !args[0].is_int()) {
+    return;
+  }
 
   const int mode = args[0].GetInt();
   if (!helium::IsValidCrashReportingMode(mode)) {

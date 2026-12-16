@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "base/check.h"
@@ -32,6 +33,23 @@ using extensions::Manifest;
 
 namespace {
 #if BUILDFLAG(ENABLE_EXTENSIONS)
+
+// Fork overlay: standard Chromium extension IDs are 32 lowercase
+// characters in [a-p] (same rule as crx_file::id_util::IdIsValid,
+// duplicated here to avoid a new BUILD.gn dependency). Anything
+// else must never reach a filesystem path or glob pattern.
+bool IsValidExtensionId(std::string_view id) {
+  if (id.size() != 32) {
+    return false;
+  }
+  for (char c : id) {
+    if (c < 'a' || c > 'p') {
+      return false;
+    }
+  }
+  return true;
+}
+
 
 std::optional<base::DictValue> GetChromeExtensionsListFromFile(
     const base::FilePath& preference_path) {
@@ -62,6 +80,9 @@ std::vector<std::string> GetImportableListFromChromeExtensionsList(
     const base::DictValue& extensions_list) {
   std::vector<std::string> extensions;
   for (const auto [key, value] : extensions_list) {
+    if (!IsValidExtensionId(key)) {
+      continue;
+    }
     if (!value.is_dict()) {
       continue;
     }

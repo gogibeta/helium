@@ -157,8 +157,13 @@ GURL GetBrowserUpdateURL(const PrefService& prefs) {
   const auto* command_line = base::CommandLine::ForCurrentProcess();
   std::string baseUrl(kUpdateBaseUrl);
   if (command_line->HasSwitch(helium::kUpdateServerUrlCommandLine)) {
-    baseUrl =
-        command_line->GetSwitchValueASCII(helium::kUpdateServerUrlCommandLine);
+    // Fork overlay (M-03): only accept a valid HTTPS (or localhost)
+    // override; anything else falls back to the built-in feed URL.
+    if (auto custom_url = GetValidUserOverridenURL(
+            command_line->GetSwitchValueASCII(
+                helium::kUpdateServerUrlCommandLine))) {
+      return custom_url->Resolve(kUpdatePath);
+    }
   }
   return GURL(baseUrl).Resolve(kUpdatePath);
 #else

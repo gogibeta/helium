@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "base/check.h"
@@ -33,6 +34,22 @@ namespace extensions_import {
 namespace {
 
 InstallExtensionFnForTesting* g_extension_installer_for_testing = nullptr;
+
+// Fork overlay: standard Chromium extension IDs are 32 lowercase
+// characters in [a-p] (same rule as crx_file::id_util::IdIsValid,
+// duplicated here to avoid a new BUILD.gn dependency). Anything
+// else must never reach a filesystem path or glob pattern.
+bool IsValidExtensionId(std::string_view id) {
+  if (id.size() != 32) {
+    return false;
+  }
+  for (char c : id) {
+    if (c < 'a' || c > 'p') {
+      return false;
+    }
+  }
+  return true;
+}
 
 }
 
@@ -100,6 +117,9 @@ base::expected<std::vector<ImportingExtension>, bool> GetExtensionsList(
 bool ImportLocalExtensionSettings(const std::string& extension_id,
                                   const base::FilePath& source_profile,
                                   const base::FilePath& target_profile) {
+  if (!IsValidExtensionId(extension_id)) {
+    return false;
+  }
   auto source_store_factory =
       base::MakeRefCounted<value_store::ValueStoreFactoryImpl>(source_profile);
   auto source_store = extensions::value_store_util::CreateSettingsStore(
@@ -135,6 +155,9 @@ bool ImportLocalExtensionSettings(const std::string& extension_id,
 bool ImportIndexedDBExtensionSettings(const std::string& extension_id,
                                       const base::FilePath& source_profile,
                                       const base::FilePath& target_profile) {
+  if (!IsValidExtensionId(extension_id)) {
+    return false;
+  }
   constexpr char kIndexedDBDir[] = "IndexedDB";
 
   const base::FilePath pattern = base::FilePath::FromASCII(

@@ -4,6 +4,8 @@
 
 #include "chrome/browser/ui/webui/onboarding/onboarding_handler.h"
 
+#include <string_view>
+
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -29,6 +31,26 @@
 #if BUILDFLAG(IS_MAC)
 #include "base/mac/mac_util.h"
 #endif
+
+namespace {
+
+// Fork overlay: standard Chromium extension IDs are 32 lowercase
+// characters in [a-p] (same rule as crx_file::id_util::IdIsValid,
+// duplicated here to avoid a new BUILD.gn dependency). Anything
+// else must never reach a filesystem path or glob pattern.
+bool IsValidExtensionId(std::string_view id) {
+  if (id.size() != 32) {
+    return false;
+  }
+  for (char c : id) {
+    if (c < 'a' || c > 'p') {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
 
 OnboardingMessageHandler::OnboardingMessageHandler(
     content::BrowserContext* browser_context)
@@ -133,7 +155,9 @@ void OnboardingMessageHandler::RegisterMessages() {
 
 void OnboardingMessageHandler::HandleGetExtensions(
     const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
+  if (args.size() != 1U || !args[0].is_string()) {
+    return;
+  }
   const auto& callback_id = args[0].GetString();
   auto* registry = extensions::ExtensionRegistry::Get(browser_context_);
 
@@ -160,9 +184,15 @@ void OnboardingMessageHandler::HandleGetExtensions(
 
 void OnboardingMessageHandler::HandleInstallExtension(
     const base::ListValue& args) {
-  CHECK_EQ(2U, args.size());
+  if (args.size() != 2U || !args[0].is_string() ||
+      !args[1].is_string()) {
+    return;
+  }
   const auto& callback_id = args[0].GetString();
   const auto& extension_id = args[1].GetString();
+  if (!IsValidExtensionId(extension_id)) {
+    return RejectJavascriptCallback(callback_id, "invalid extension id");
+  }
 
   // If the extension is already installed, but disabled, enable it.
   const auto* registry = extensions::ExtensionRegistry::Get(browser_context_);
@@ -218,7 +248,9 @@ void OnboardingMessageHandler::OnExtensionInstallFinished(
 
 void OnboardingMessageHandler::HandleGetPreferences(
     const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
+  if (args.size() != 1U || !args[0].is_string()) {
+    return;
+  }
   const auto& callback_id = args[0].GetString();
 
   AllowJavascript();
@@ -228,7 +260,9 @@ void OnboardingMessageHandler::HandleGetPreferences(
 
 void OnboardingMessageHandler::HandleGetProfileName(
     const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
+  if (args.size() != 1U || !args[0].is_string()) {
+    return;
+  }
   const auto& callback_id = args[0].GetString();
 
   ProfileAttributesEntry* entry =
@@ -247,7 +281,9 @@ void OnboardingMessageHandler::HandleGetProfileName(
 
 void OnboardingMessageHandler::HandleSetProfileName(
     const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
+  if (args.size() != 1U || !args[0].is_string()) {
+    return;
+  }
   std::u16string new_name = base::UTF8ToUTF16(args[0].GetString());
   base::TrimWhitespace(new_name, base::TRIM_ALL, &new_name);
 
@@ -264,6 +300,9 @@ void OnboardingMessageHandler::HandleSetPreference(
 
   AllowJavascript();
 
+  if (!args[0].is_string()) {
+    return;
+  }
   const auto& callback_id = args[0].GetString();
   if (args.size() != 3) {
     return RejectJavascriptCallback(callback_id, "invalid arguments");
@@ -274,6 +313,13 @@ void OnboardingMessageHandler::HandleSetPreference(
   }
 
   const auto& pref_name = prefs::kHeliumPrefPrefix + args[1].GetString();
+  // Fork overlay (M-04): onboarding must not rewrite the
+  // server-endpoint override prefs. Denylist (not allowlist) so
+  // future upstream onboarding toggles keep working.
+  if (pref_name == prefs::kHeliumServicesOrigin ||
+      pref_name == prefs::kHeliumPushServer) {
+    return RejectJavascriptCallback(callback_id, "restricted preference");
+  }
   auto* pref = pref_service_->FindPreference(pref_name);
   if (!pref) {
     return RejectJavascriptCallback(callback_id, pref_name + " does not exist");

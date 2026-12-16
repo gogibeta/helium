@@ -31,6 +31,7 @@
 #include "base/process/launch.h"
 #include "base/process/process.h"
 #include "base/scoped_observation.h"
+#include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
@@ -205,7 +206,7 @@ void __cdecl OnUpdateError() {
     PostStatus(VersionUpdater::FAILED);
   } else {
     PostStatus(VersionUpdater::FAILED, /*progress=*/0,
-               base::UTF8ToUTF16(message));
+               base::EscapeForHTML(base::UTF8ToUTF16(message)));
   }
 }
 
@@ -621,10 +622,17 @@ bool MaybeElevateSystemUpdateOnRelaunch() {
   const base::FilePath helper =
       module_dir.Append(FILE_PATH_LITERAL("helium_update_helper.exe"));
 
-  const std::wstring params = L"--payload=\"" + PendingSystemPayload() +
-                              L"\" --signature=\"" + PendingSystemSignature() +
-                              L"\" --wait-pid=" +
-                              base::NumberToWString(::GetCurrentProcessId());
+  // Fork overlay (H-01b): build the helper arguments with
+  // base::CommandLine so payload/signature values are quoted and
+  // escaped correctly instead of raw string concatenation.
+  base::CommandLine helper_args(base::CommandLine::NO_PROGRAM);
+  helper_args.AppendSwitchPath("payload",
+                               base::FilePath(PendingSystemPayload()));
+  helper_args.AppendSwitchNative(L"signature", PendingSystemSignature());
+  helper_args.AppendSwitchASCII(
+      "wait-pid", base::NumberToString(
+          static_cast<int64_t>(::GetCurrentProcessId())));
+  const std::wstring params = helper_args.GetArgumentsString();
 
   SHELLEXECUTEINFOW sei = {sizeof(sei)};
   sei.fMask = SEE_MASK_NOASYNC;

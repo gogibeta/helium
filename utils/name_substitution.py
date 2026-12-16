@@ -151,7 +151,7 @@ def substitute_xtb_file(args):
 def do_unsubstitution(tree, tarpath):
     """Reverts name substitutions from the backup tarball"""
     with tarfile.open(str(tarpath), 'r:gz') as tar:
-        tar.extractall(path=tree, filter='fully_trusted')
+        tar.extractall(path=tree, filter='data')
     tarpath.unlink()
 
 

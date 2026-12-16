@@ -113,13 +113,12 @@ bool VerifyPayload(HANDLE file,
   }
 
   auto [trusted, org_matches] = VerifyAuthenticode(file, path.value());
-  if (!trusted) {
-    return false;
-  }
 
-  // Either O= must match expectations, or the EdDSA signature check must pass.
-  // This is to allow rotating either component (similarly to Sparkle on Mac).
-  return org_matches || VerifyEdDSA(bytes, signature_b64);
+  // Fork overlay: require BOTH a trusted Authenticode signature from
+  // the expected organization AND a valid EdDSA signature. Upstream
+  // accepted either one, letting any org-signed binary bypass the
+  // Ed25519 check entirely.
+  return trusted && org_matches && VerifyEdDSA(bytes, signature_b64);
 }
 
 }  // namespace helium_updater

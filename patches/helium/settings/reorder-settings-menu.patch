@@ -14,7 +14,7 @@
    let guestTopLevelRoute = routes.SEARCH;
 --- a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
 +++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
-@@ -35,6 +35,13 @@ export function getHtml(this: SettingsMe
+@@ -35,13 +35,20 @@ export function getHtml(this: SettingsMe
          <cr-ripple></cr-ripple>
        </a>
      `}
@@ -25,6 +25,13 @@
 +      <span class="menu-label">$i18n{appearanceBehaviorPageTitle}</span>
 +      <cr-ripple></cr-ripple>
 +    </a>
+     <a role="menuitem" id="autofill" href="/autofill"
+         @click="${this.onAutofillClick_}" class="cr-nav-menu-item" ?hidden="${
+             this.shouldHideMenuItem_(this.pageVisibility_?.yourSavedInfo)}">
+       <cr-icon icon="settings:password-manager"></cr-icon>
+       <span class="menu-label">$i18n{autofillPageTitle}</span>
+       <cr-ripple></cr-ripple>
+     </a>
      <a role="menuitem" id="privacy" href="/privacy"
          ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.privacy)}"
          class="cr-nav-menu-item">

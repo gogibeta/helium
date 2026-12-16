@@ -658,8 +658,9 @@ void AutopushDriver::HandleRegister(const base::DictValue& message) {
   pending_registrations_.erase(it);
 
   const std::string* endpoint = message.FindString("pushEndpoint");
-  if (message.FindInt("status") != 200 || !endpoint ||
-      !GURL(*endpoint).is_valid()) {
+  const GURL endpoint_url = endpoint ? GURL(*endpoint) : GURL();
+  if (message.FindInt("status") != 200 || !endpoint_url.is_valid() ||
+      !endpoint_url.SchemeIs("https")) {
     std::move(registration.callback)
         .Run(std::string(), GCMClient::SERVER_ERROR);
     if (!ShouldConnect()) {

@@ -4,6 +4,8 @@
 
 #include <windows.h>
 
+#include <sddl.h>
+
 #include <cstdint>
 #include <vector>
 
@@ -11,6 +13,7 @@
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
+#include "base/files/file_util.h"
 #include "base/path_service.h"
 #include "base/process/launch.h"
 #include "base/process/process.h"
@@ -36,6 +39,85 @@ base::FilePath InstalledChromeExe() {
     return base::FilePath();
   }
   return exe.DirName().DirName().Append(FILE_PATH_LITERAL("chrome.exe"));
+}
+
+// Fork overlay (H-01a): staging area for the verified payload. The
+// directory is created under the Windows Temp directory with a protected
+// DACL granting access only to SYSTEM and built-in Administrators,
+// so an unprivileged process cannot swap the verified bytes for a
+// different binary (or plant a junction) between verification and
+// launch. Cleanup runs on every exit path via the destructor.
+struct StagedUpdate {
+  base::FilePath dir;
+  base::FilePath exe;
+
+  ~StagedUpdate() {
+    if (!exe.empty()) {
+      base::DeleteFile(exe);
+    }
+    if (!dir.empty()) {
+      base::DeletePathRecursively(dir);
+    }
+  }
+};
+
+bool StageVerifiedPayload(base::span<const uint8_t> bytes,
+                          StagedUpdate* staged) {
+  wchar_t windows_dir[MAX_PATH] = {};
+  const UINT windows_dir_len = ::GetWindowsDirectoryW(windows_dir, MAX_PATH);
+  if (windows_dir_len == 0 || windows_dir_len >= MAX_PATH) {
+    return false;
+  }
+  const base::FilePath temp_dir =
+      base::FilePath(std::wstring(windows_dir, windows_dir_len))
+          .Append(FILE_PATH_LITERAL("Temp"));
+
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)", SDDL_REVISION_1,
+          &descriptor, nullptr)) {
+    return false;
+  }
+  SECURITY_ATTRIBUTES attributes = {sizeof(attributes)};
+  attributes.lpSecurityDescriptor = descriptor;
+  attributes.bInheritHandle = FALSE;
+
+  const std::wstring base_name = base::StrCat(
+      {L"HeliumUpdate-",
+       base::NumberToWString(static_cast<int64_t>(::GetCurrentProcessId())),
+       L"-",
+       base::NumberToWString(static_cast<int64_t>(::GetTickCount64()))});
+  bool created = false;
+  for (int attempt = 0; attempt < 16 && !created; ++attempt) {
+    const std::wstring name =
+        attempt == 0 ? base_name
+                     : base::StrCat({base_name, L"-",
+                                     base::NumberToWString(attempt)});
+    staged->dir = temp_dir.Append(name);
+    if (::CreateDirectoryW(staged->dir.value().c_str(), &attributes)) {
+      created = true;
+    } else if (::GetLastError() != ERROR_ALREADY_EXISTS) {
+      break;
+    }
+  }
+  ::LocalFree(descriptor);
+  if (!created) {
+    // Fail closed: never fall back to executing the original path.
+    // (A pre-created directory is never reused; it may carry an
+    // attacker-chosen DACL.)
+    staged->dir.clear();
+    return false;
+  }
+
+  staged->exe = staged->dir.Append(FILE_PATH_LITERAL("mini_installer.exe"));
+  base::File staged_file(staged->exe,
+                         base::File::FLAG_CREATE | base::File::FLAG_WRITE);
+  if (!staged_file.IsValid() || !staged_file.WriteAndCheck(0, bytes) ||
+      !staged_file.Flush()) {
+    return false;
+  }
+  staged_file.Close();
+  return true;
 }
 
 }  // namespace
@@ -91,8 +173,17 @@ int ApplyUpdate(const base::FilePath& payload, const std::string& signature) {
   }
 
   // Run the installer. The browser has exited, so this is a clean install
-  // (new version dir + rename), no deferral.
-  base::CommandLine command(payload);
+  // (new version dir + rename), no deferral. Execute the verified
+  // in-memory bytes from a DACL-protected staging directory instead
+  // of the original payload path (H-01a); `staged` deletes the copy
+  // and directory on every exit path, including after WaitForExit.
+  StagedUpdate staged;
+  if (!StageVerifiedPayload(bytes, &staged)) {
+    LogEvent(EVENTLOG_ERROR_TYPE,
+             L"Cannot stage verified payload; refusing to install.");
+    return kInstallLaunchFailed;
+  }
+  base::CommandLine command(staged.exe);
   command.AppendSwitch("system-level");
   command.AppendSwitch("do-not-launch-chrome");
   base::LaunchOptions options;

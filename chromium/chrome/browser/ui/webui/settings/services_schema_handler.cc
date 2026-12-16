@@ -30,7 +30,9 @@ void HeliumServicesSchemaHandler::RegisterMessages() {
 
 void HeliumServicesSchemaHandler::HandleChangelogRequest(
     const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
+  if (args.size() != 1U || !args[0].is_string()) {
+    return;
+  }
   const auto& callback_id = args[0].GetString();
   base::ListValue out;
 
@@ -50,7 +52,9 @@ void HeliumServicesSchemaHandler::HandleChangelogRequest(
 
 void HeliumServicesSchemaHandler::HandleChangelogAcknowledgment(
     const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
+  if (args.size() != 1U || !args[0].is_bool()) {
+    return;
+  }
   bool ignore_alerts = args[0].GetBool();
 
   helium::AcceptCurrentSchema(*pref_service_);
