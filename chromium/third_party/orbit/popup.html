@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helium Orbit — Extension Control</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="app-header">
+    <img class="app-logo" src="icons/icon48.png" alt="" width="40" height="40">
+    <div class="app-titles">
+      <h1>Helium Orbit</h1>
+      <p class="tagline">Every extension. One switch.</p>
+    </div>
+    <p class="counts" id="counts" aria-live="polite">Loading…</p>
+  </header>
+
+  <section class="toolbar" aria-label="Find and control extensions">
+    <div class="search-row">
+      <label class="visually-hidden" for="search">Search extensions</label>
+      <input id="search" type="search" placeholder="Search extensions…"
+             autocomplete="off" spellcheck="false">
+    </div>
+
+    <div class="chips" id="chips" role="group" aria-label="Filter extensions">
+      <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="chip" data-filter="running" aria-pressed="false">Running</button>
+      <button type="button" class="chip" data-filter="stopped" aria-pressed="false">Stopped</button>
+      <button type="button" class="chip" data-filter="always-on" aria-pressed="false">Always-On</button>
+      <button type="button" class="chip" data-filter="on-demand" aria-pressed="false">On-Demand</button>
+    </div>
+
+    <div class="bulk-row">
+      <button type="button" id="start-all" class="bulk-btn bulk-start">Start All</button>
+      <button type="button" id="stop-all" class="bulk-btn bulk-stop">Stop All</button>
+    </div>
+    <p class="bulk-note">Stop All never touches Always-Run or Always-On extensions.</p>
+  </section>
+
+  <div id="banner" class="banner" hidden>
+    <p id="banner-text"></p>
+    <button type="button" id="banner-action" class="banner-btn">Start them</button>
+  </div>
+
+  <div id="message" class="message" role="status" aria-live="polite" hidden>
+    <p id="message-text"></p>
+    <button type="button" id="message-dismiss" class="message-dismiss"
+            aria-label="Dismiss message">×</button>
+  </div>
+
+  <main>
+    <ul id="extension-list" class="extension-list"></ul>
+    <div id="empty-state" class="empty-state" hidden>
+      <p class="empty-title" id="empty-title">Nothing here</p>
+      <p class="empty-body" id="empty-body"></p>
+      <button type="button" id="empty-clear" class="empty-btn" hidden>Clear search and filters</button>
+    </div>
+  </main>
+
+  <footer class="app-footer">
+    <p>
+      Orbit can only see whether an extension is on or off. It cannot see
+      tabs, pages, or activity inside other extensions, so an On-Demand
+      timer stops its extension when time runs out even if it was just
+      used — extend it here if you need more time. Manual Stop always
+      works, and Always-Run extensions are never auto-stopped.
+    </p>
+    <p class="footer-sub">
+      Orbit does not list itself. Themes and apps are not shown.
+      Everything stays on this device; Orbit makes no network requests.
+    </p>
+  </footer>
+
+  <script src="shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

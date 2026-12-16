@@ -17,6 +17,9 @@ inline constexpr char kUblockOriginComponentIdHashed[] =
     // SHA1(kUBlockOriginComponentId)
     "70C2895ED505C532A80761F0928B821B103D0786";
 
+inline constexpr char kOrbitComponentId[] =
+    "cjeaodknmicodapefahajdckpgcapkka";
+
 }  // namespace helium
 
 #endif  /* COMPONENTS_HELIUM_SERVICES_EXTENSION_IDS_H_ */

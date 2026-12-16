@@ -241,6 +241,7 @@ helium/core/browser-window-context-menu.patch
 helium/core/tab-cycling-mru.patch
 helium/core/component-updates.patch
 helium/core/fixups-component-setup.patch
+helium/core/orbit-install-as-component.patch
 helium/core/hibernate-tab-context-menu.patch
 helium/core/disable-side-panel-flyover.patch
 helium/core/disable-actions-for-browser-commands.patch

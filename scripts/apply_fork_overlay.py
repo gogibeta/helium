@@ -24,7 +24,10 @@ Tier 1 (mandatory, hard-fail on missing anchor):
      org-signed binary bypass Ed25519 verification).
 
 Tier 2 (security hardening, drift-resilient): hooks H-01a, H-01b,
-M-01, M-02, M-03, M-04, L-01a. Each hook is isolated: if upstream
+M-01, M-02, M-03, M-04, L-01a, plus spec__2 extras P-01 (Memory
+Saver kAggressive default), R-01 (Rust opt-out read-only guard)
+and O-01 (Helium Orbit component extension in every profile,
+assets copied from orbit-assets/ next to this script). Each hook is isolated: if upstream
 already fixed the issue it logs [SKIPPED -- already fixed
 upstream]; if its anchor drifted it leaves the file(s) untouched,
 logs the reason, and (unless --strict-hardening) does not block
@@ -41,6 +44,7 @@ disabled or updates pointing at official Helium. With
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pathlib
 import re
@@ -906,6 +910,538 @@ def hook_l01a(root: pathlib.Path) -> tuple[str, str]:
     return "applied", "tar extractall filter='data'"
 
 
+# --- P-01: Memory Saver aggressiveness kMedium -> kAggressive -----
+MEMORY_SAVING_PATCH = "patches/helium/core/memory-saving-by-default.patch"
+P01_OLD_PATCH = """\
+--- a/components/performance_manager/user_tuning/prefs.cc
++++ b/components/performance_manager/user_tuning/prefs.cc
+@@ -32,7 +32,7 @@ void RegisterLocalStatePrefs(PrefRegistr
+       kMemorySaverModeTimeBeforeDiscardInMinutes,
+       kDefaultMemorySaverModeTimeBeforeDiscardInMinutes);
+   registry->RegisterIntegerPref(
+-      kMemorySaverModeState, static_cast<int>(MemorySaverModeState::kDisabled));
++      kMemorySaverModeState, static_cast<int>(MemorySaverModeState::kEnabled));
+   registry->RegisterIntegerPref(
+       kMemorySaverModeAggressiveness,
+       static_cast<int>(MemorySaverModeAggressiveness::kMedium));
+"""
+# Same hunk counts (7,7) as upstream, but the context window is
+# shifted two lines down: converting the kMedium context line to
+# -/+ in place would leave zero trailing context, which GNU patch
+# treats as an end-of-file hunk (needs --fuzz=3; the build applies
+# with default fuzz and dry-runs with --fuzz=0). The two trailing
+# context lines are the next pref registration in prefs.cc.
+P01_NEW_PATCH = """\
+--- a/components/performance_manager/user_tuning/prefs.cc
++++ b/components/performance_manager/user_tuning/prefs.cc
+@@ -34,7 +34,7 @@ void RegisterLocalStatePrefs(PrefRegistr
+   registry->RegisterIntegerPref(
+-      kMemorySaverModeState, static_cast<int>(MemorySaverModeState::kDisabled));
++      kMemorySaverModeState, static_cast<int>(MemorySaverModeState::kEnabled));
+   registry->RegisterIntegerPref(
+       kMemorySaverModeAggressiveness,
+-      static_cast<int>(MemorySaverModeAggressiveness::kMedium));
++      static_cast<int>(MemorySaverModeAggressiveness::kAggressive));
+   registry->RegisterIntegerPref(
+       kBatterySaverModeState,
+"""
+
+
+def hook_p01(root: pathlib.Path) -> tuple[str, str]:
+    text = read_file(root, MEMORY_SAVING_PATCH)
+    if text == P01_NEW_PATCH:
+        return "skipped", "already aggressive (fork patch in place)"
+    if "kAggressive" in text:
+        return "skipped", "already fixed upstream (kAggressive present)"
+    if text != P01_OLD_PATCH:
+        raise Drift("memory-saving-by-default.patch differs from the "
+                    "known upstream form; re-check the kMedium line")
+    write_files(root, {MEMORY_SAVING_PATCH: P01_NEW_PATCH})
+    return "applied", "Memory Saver default aggressiveness kAggressive"
+
+
+# --- R-01: Rust opt-out read-only guard ---------------------------
+RUST_OPT_OUTS = [
+    "enable_rust",
+    "enable_rust_png",
+    "enable_rust_bmp",
+    "enable_rust_ico",
+    "enable_crabbyavif",
+    "use_fontations",
+]
+RUST_ALLOCATOR_PATCH = "helium/build/fix-missing-rust-allocator-deps.patch"
+
+
+def hook_r01(root: pathlib.Path) -> tuple[str, str]:
+    problems = []
+    flags = read_file(root, "flags.gn")
+    for name in RUST_OPT_OUTS:
+        if re.search(rf"^\s*{name}\s*=\s*false\b", flags, re.MULTILINE):
+            problems.append(f"flags.gn sets {name}=false")
+    series = read_file(root, "patches/series")
+    entries = {line.strip() for line in series.splitlines()}
+    if RUST_ALLOCATOR_PATCH not in entries:
+        problems.append(f"patches/series no longer contains "
+                        f"{RUST_ALLOCATOR_PATCH}")
+    if problems:
+        raise Drift("Rust guard tripped: " + "; ".join(problems) +
+                    " (review upstream change; --skip-hardening R-01 "
+                    "to accept it)")
+    return "applied", ("read-only guard OK: no Rust opt-outs in "
+                       "flags.gn, allocator-deps patch still in series")
+
+
+# --- O-01: Helium Orbit component extension -----------------------
+# Mirrors the uBlock component mechanism (ublock-setup-sources.patch
+# + ublock-install-as-component.patch + fixups-component-setup.patch):
+# assets in chromium/third_party/orbit/ are packed into a grit .pak
+# (resource range 31100+, downstream-reserved), registered via
+# ComponentLoader::AddOrbit() in AddDefaultComponents (every
+# profile), allowlisted, and pinned to the toolbar by default via
+# the kPinnedExtensions default (same pref uBlock uses).
+#
+# Extension assets live next to this script in orbit-assets/
+# (fork-overlay/orbit-assets/ in helium-windows, scripts/orbit-assets/
+# in the core repo) and are copied into chromium/third_party/orbit/
+# at apply time. The manifest "key" is injected only into that copy;
+# the source extension must not carry a key. The ID below is derived
+# from the key (SHA256 of the DER public key, first 32 hex chars
+# mapped 0-9a-f -> a-p); the private key was shredded after
+# generation -- component extensions need no retained signing key.
+ORBIT_COMPONENT_ID = "cjeaodknmicodapefahajdckpgcapkka"
+ORBIT_MANIFEST_KEY = (
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqmUoDXvOGub8GhuU3Xms8qu/"
+    "kYJPw78l17inVdALdGOTopOTJR9sUdzyIarvjjh6Wzj81f3+cHSIZozC7fH6rAoJGG89"
+    "x7+cYppoURRFjeJdrDCpjhmMaIpFMLeirvusqH4do3JaJuZ5g7msz/wDz+SWMeaZpchS"
+    "pySewC/+fBo3LPiplDpnVoAMO7TPL2KvUyyIb2zXsIcW37SxEAODS2LBocCVx4ENRB2N"
+    "LJ8ZggnFjmpnQOVWocHqvSQ/KZp2gxuO95dc5jIfJtMm6LZW5+8Xr5T+5MRIIW0nlwdt"
+    "qSanKIRqrfmee4ukYLUjkOHPbXU2KlXlVLq7aTGtI2a1XwIDAQAB"
+)
+ORBIT_PATCH_REL = "patches/helium/core/orbit-install-as-component.patch"
+ORBIT_SERIES_ENTRY = "helium/core/orbit-install-as-component.patch"
+ORBIT_SERIES_ANCHOR = "helium/core/fixups-component-setup.patch"
+EXTENSION_IDS_H = "chromium/components/helium_services/extension_ids.h"
+ORBIT_DIR_REL = "chromium/third_party/orbit"
+ORBIT_MAX_ASSET_FILES = 90  # grit resource range is 100 IDs (31100+)
+
+ORBIT_PATCH_TEXT = """\
+--- a/chrome/browser/extensions/component_loader.h
++++ b/chrome/browser/extensions/component_loader.h
+@@ -251,4 +251,5 @@
+   void AddUBlock();
+   void AddExtstoreFixups();
++  void AddOrbit();
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+--- a/chrome/browser/extensions/component_loader.cc
++++ b/chrome/browser/extensions/component_loader.cc
+@@ -70,6 +70,7 @@
+ #include "ui/accessibility/accessibility_features.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/resource/resource_bundle.h"
++#include "third_party/orbit/resources/grit/orbit_resources.h"
+ #include "third_party/ublock/resources/grit/ublock_resources.h"
+ #include "ui/webui/buildflags.h"
+ 
+@@ -664,5 +665,9 @@
+       base::FilePath(FILE_PATH_LITERAL("extstore_fixups")));
++}
++
++void ComponentLoader::AddOrbit() {
++  Add(IDR_ORBIT_MANIFEST_JSON, base::FilePath(FILE_PATH_LITERAL("orbit")));
+ }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ void ComponentLoader::AddChromeApp() {
+@@ -744,6 +749,7 @@
+     AddWebStoreApp();
+     AddUBlock();
+     AddExtstoreFixups();
++    AddOrbit();
+ #if BUILDFLAG(IS_CHROMEOS)
+     AddChromeApp();
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+--- a/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
++++ b/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
+@@ -22,6 +22,7 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/constants.h"
+ #include "printing/buildflags/buildflags.h"
++#include "third_party/orbit/resources/grit/orbit_resources.h"
+ #include "third_party/ublock/resources/grit/ublock_resources.h"
+ #include "ui/webui/buildflags.h"
+ 
+@@ -54,6 +55,7 @@
+       extension_misc::kPdfExtensionId,
+       helium::kUBlockOriginComponentId,
+       helium::kExtstoreFixupsExtensionId,
++      helium::kOrbitComponentId,
+ #if BUILDFLAG(IS_CHROMEOS)
+       extension_misc::kAssessmentAssistantExtensionId,
+       extension_misc::kAccessibilityCommonExtensionId,
+@@ -115,6 +117,7 @@
+     case IDR_WEBSTORE_MANIFEST:
+     case IDR_UBLOCK_MANIFEST_JSON:
+     case IDR_EXTSTORE_FIXUPS_MANIFEST_JSON:
++    case IDR_ORBIT_MANIFEST_JSON:
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+     // Separate ChromeOS list, as it is quite large.
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -649,6 +649,7 @@
+     "//services/device/public/mojom",
+     "//services/metrics/public/cpp:ukm_builders",
+     "//storage/browser",
++    "//third_party/orbit",
+     "//third_party/ublock",
+     "//third_party/zlib/google:zip",
+     "//ui/base/accelerators/global_accelerator_listener",
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -166,6 +166,7 @@
+       "$root_gen_dir/third_party/blink/public/resources/blink_resources.pak",
+       "$root_gen_dir/third_party/blink/public/resources/inspector_overlay_resources.pak",
+       "$root_gen_dir/third_party/blink/public/strings/permission_element_generated_strings.pak",
++      "$root_gen_dir/third_party/orbit/resources/orbit_resources.pak",
+       "$root_gen_dir/third_party/ublock/resources/ublock_resources.pak",
+       "$root_gen_dir/ui/resources/ui_lottie_resources.pak",
+       "$root_gen_dir/ui/webui/resources/webui_resources.pak",
+@@ -204,6 +205,7 @@
+       "//third_party/blink/public:devtools_inspector_resources",
+       "//third_party/blink/public:resources",
+       "//third_party/blink/public/strings:permission_element_generated_strings",
++      "//third_party/orbit",
+       "//third_party/ublock",
+       "//ui/resources:ui_lottie_resources_grd",
+       "//ui/webui/resources",
+--- a/chrome/browser/extensions/chrome_component_extension_resource_manager.cc
++++ b/chrome/browser/extensions/chrome_component_extension_resource_manager.cc
+@@ -33,6 +33,7 @@
+ #include "extensions/common/extension_id.h"
+ #include "pdf/buildflags.h"
+ #include "ui/base/resource/resource_bundle.h"
++#include "third_party/orbit/resources/grit/orbit_resources_map.h"
+ #include "third_party/ublock/resources/grit/ublock_resources_map.h"
+ #include "ui/webui/buildflags.h"
+ 
+@@ -142,6 +143,7 @@
+   }
+   AddComponentResourceEntries(kUblockResources);
+   AddComponentResourceEntries(kExtstoreFixupsResources);
++  AddComponentResourceEntries(kOrbitResources);
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+   if (base::FeatureList::IsEnabled(features::kIndigo)) {
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -240,6 +240,10 @@
+     "META": {"sizes": {"includes": [500]}},
+     "includes": [2850],
++  },
++  "<(SHARED_INTERMEDIATE_DIR)/third_party/orbit/orbit_resources.grd": {
++    "META": {"sizes": {"includes": [100]}},
++    "includes": [31100],
+   },
+   "<(SHARED_INTERMEDIATE_DIR)/third_party/ublock/ublock_resources.grd": {
+     "META": {"sizes": {"includes": [1000],}},
+     "includes": [2860],
+--- a/extensions/browser/extension_prefs.cc
++++ b/extensions/browser/extension_prefs.cc
+@@ -2310,5 +2310,7 @@
+   registry->RegisterDictionaryPref(pref_names::kExtensions);
+   registry->RegisterListPref(pref_names::kPinnedExtensions,
+-                             base::ListValue().Append(helium::kUBlockOriginComponentId),
++                             base::ListValue()
++                                 .Append(helium::kUBlockOriginComponentId)
++                                 .Append(helium::kOrbitComponentId),
+                              user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterListPref(pref_names::kDeletedComponentExtensions);
+"""
+
+ORBIT_BUILD_GN = """\
+# Copyright 2025 The Helium Authors
+# You can use, redistribute, and/or modify this source code under
+# the terms of the GPL-3.0 license that can be found in the LICENSE file.
+
+import("//ui/webui/resources/tools/generate_grd.gni")
+import("//tools/grit/grit_rule.gni")
+
+file_list = "$target_gen_dir/files.json"
+compressed_assets = "$target_gen_dir/compressed_assets.grdp"
+generated_grd = "$target_gen_dir/orbit_resources.grd"
+
+action("generate_file_list") {
+    script = "generate_file_list.py"
+    args = [
+        rebase_path("."),
+        rebase_path(file_list),
+        rebase_path(compressed_assets),
+        rebase_path(root_gen_dir),
+    ]
+    inputs = [
+        "manifest.json",
+        "generate_file_list.py",
+        "//ui/webui/resources/tools/generate_grd.py",
+    ]
+    outputs = [ file_list, compressed_assets ]
+}
+
+generate_grd("orbit_grd") {
+    out_grd = generated_grd
+
+    grd_prefix = "orbit"
+    resource_path_prefix = "orbit"
+
+    manifest_files = [ file_list ]
+    grdp_files = [ compressed_assets ]
+    deps = [":generate_file_list"]
+}
+
+grit("orbit") {
+    source = generated_grd
+
+    # Required because the .grd is generated.
+    enable_input_discovery_for_gn_analyze = false
+    use_brotli = true
+
+    output_dir = "$target_gen_dir/resources"
+
+    outputs = [
+        "grit/orbit_resources.h",
+        "grit/orbit_resources_map.cc",
+        "grit/orbit_resources_map.h",
+        "orbit_resources.pak"
+    ]
+
+    deps = [":orbit_grd"]
+}
+"""
+
+ORBIT_GENERATE_FILE_LIST = '''\
+# Copyright 2025 The Helium Authors
+# You can use, redistribute, and/or modify this source code under
+# the terms of the GPL-3.0 license that can be found in the LICENSE file.
+
+import json
+import os
+import sys
+import xml.etree.ElementTree as ET
+from fnmatch import fnmatchcase
+from sys import argv
+from pathlib import Path
+
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[2] /
+                       'ui/webui/resources/tools'))
+import generate_grd
+
+# Build metadata is not an extension runtime asset.
+EXCLUDED_FILES = (
+    'BUILD.gn',
+    'README.chromium',
+    'README.md',
+    'generate_file_list.py',
+    '*.wat',
+)
+
+orbit_src = Path(argv[1])
+out_file = argv[2]
+
+grdp_file = Path(argv[3])
+root_gen_dir = Path(argv[4])
+files = []
+compressed_assets = ET.Element('grit-part')
+
+for root, _, filenames in os.walk(orbit_src):
+  for filename in filenames:
+    path = Path(root) / filename
+    relative = path.relative_to(orbit_src).as_posix()
+    if any(fnmatchcase(relative, pattern) for pattern in EXCLUDED_FILES):
+      continue
+    if relative.startswith('assets/') and path.suffix in ('.txt', '.dat'):
+      file_path = '${root_gen_dir}/' + Path(
+          os.path.relpath(path, root_gen_dir)).as_posix()
+      entry = ET.fromstring(generate_grd._generate_include_row(
+          'orbit', relative, file_path, {}, 'orbit'))
+      entry.set('compress', 'gzip')
+      compressed_assets.append(entry)
+    else:
+      files.append(relative)
+
+with open(out_file, 'w') as f:
+  json.dump({'base_dir': orbit_src.as_posix(), 'files': files}, f)
+ET.indent(compressed_assets)
+ET.ElementTree(compressed_assets).write(grdp_file, encoding='utf-8',
+                                       xml_declaration=True)
+'''
+
+ORBIT_README_CHROMIUM = """\
+Name: Helium Orbit
+Short Name: orbit
+URL: https://github.com/gogibeta/helium-windows/tree/main/extensions/helium-orbit
+Version: 1.0.0
+License: GPL-3.0
+License File: NOT_SHIPPED
+Security Critical: yes
+Shipped: yes
+
+Description:
+Helium Orbit extension control, installed as a component extension
+in every profile by the gogibeta fork overlay (hook O-01 in
+scripts/apply_fork_overlay.py). Assets are copied from
+orbit-assets/ next to that script; do not edit this directory by
+hand -- the overlay regenerates it and deletes stale files.
+"""
+
+
+def _orbit_assets() -> dict[str, bytes]:
+    assets_dir = pathlib.Path(__file__).resolve().parent / "orbit-assets"
+    manifest_path = assets_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise Drift(
+            f"Orbit assets not found at {assets_dir} (expected the "
+            "helium-orbit extension files next to this script in "
+            "orbit-assets/); cannot install the Orbit component")
+    assets: dict[str, bytes] = {}
+    for path in sorted(assets_dir.rglob("*")):
+        if path.is_dir():
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise Drift(f"Orbit asset {path} is not a regular file")
+        rel = path.relative_to(assets_dir).as_posix()
+        if rel in ("BUILD.gn", "generate_file_list.py",
+                   "README.chromium"):
+            raise Drift(f"Orbit asset {rel} collides with a file the "
+                        "overlay generates; remove it from orbit-assets/")
+        assets[rel] = path.read_bytes()
+    if len(assets) > ORBIT_MAX_ASSET_FILES:
+        raise Drift(f"Orbit has {len(assets)} asset files, over the "
+                    f"{ORBIT_MAX_ASSET_FILES} that fit the 31100 grit "
+                    "resource range; widen the range in the O-01 patch")
+    try:
+        manifest = json.loads(assets["manifest.json"].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Drift(f"Orbit manifest.json is not valid JSON: {exc}")
+    if "management" not in manifest.get("permissions", []):
+        raise Drift("Orbit manifest.json does not declare the "
+                    "\"management\" permission; it could not control "
+                    "other extensions")
+    if manifest.get("key") not in (None, ORBIT_MANIFEST_KEY):
+        raise Drift("Orbit source manifest.json carries a \"key\" that "
+                    "does not match the fork component ID; the key "
+                    "must only be injected into the third_party copy")
+    for rel in (manifest.get("action", {}).get("default_popup"),
+                manifest.get("background", {}).get("service_worker")):
+        if rel and rel not in assets:
+            raise Drift(f"Orbit manifest references missing file {rel}")
+    # Inject the component key into the third_party copy only.
+    manifest["key"] = ORBIT_MANIFEST_KEY
+    assets["manifest.json"] = (
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    ).encode("utf-8")
+    return assets
+
+
+def hook_o01(root: pathlib.Path) -> tuple[str, str]:
+    assets = _orbit_assets()
+    expected: dict[str, bytes] = {
+        "BUILD.gn": ORBIT_BUILD_GN.encode("utf-8"),
+        "generate_file_list.py": ORBIT_GENERATE_FILE_LIST.encode("utf-8"),
+        "README.chromium": ORBIT_README_CHROMIUM.encode("utf-8"),
+    }
+    expected.update(assets)
+
+    # Validate every anchor before writing anything (drift leaves
+    # the tree untouched).
+    patch_path = root / ORBIT_PATCH_REL
+    patch_changed = True
+    if patch_path.is_file():
+        if patch_path.read_text(encoding="utf-8") == ORBIT_PATCH_TEXT:
+            patch_changed = False
+        else:
+            raise Drift(f"{ORBIT_PATCH_REL} exists with different "
+                        "content; upstream may have added its own "
+                        "Orbit patch -- review before overwriting")
+
+    series_text = read_file(root, "patches/series")
+    series_lines = series_text.splitlines()
+    entries = [line.strip() for line in series_lines]
+    series_changed = False
+    if entries.count(ORBIT_SERIES_ENTRY) > 1:
+        raise Drift("orbit patch appears more than once in series")
+    if ORBIT_SERIES_ENTRY not in entries:
+        if ORBIT_SERIES_ANCHOR not in entries:
+            raise Drift(f"series anchor {ORBIT_SERIES_ANCHOR} not "
+                        "found; cannot place the Orbit patch after "
+                        "the fixups component setup it builds on")
+        idx = entries.index(ORBIT_SERIES_ANCHOR)
+        series_lines.insert(idx + 1, ORBIT_SERIES_ENTRY)
+        series_text = "\n".join(series_lines) + "\n"
+        series_changed = True
+
+    ids_text = read_file(root, EXTENSION_IDS_H)
+    ids_changed = False
+    if "kOrbitComponentId" in ids_text:
+        if ORBIT_COMPONENT_ID not in ids_text:
+            raise Drift("kOrbitComponentId exists with a different ID")
+    else:
+        ids_text = replace_once(
+            ids_text, "\n}  // namespace helium\n",
+            "\ninline constexpr char kOrbitComponentId[] =\n"
+            f"    \"{ORBIT_COMPONENT_ID}\";\n"
+            "\n}  // namespace helium\n",
+            "extension_ids.h namespace close")
+        ids_changed = True
+
+    orbit_dir = root / ORBIT_DIR_REL
+    existing: dict[str, pathlib.Path] = {}
+    if orbit_dir.is_dir():
+        for path in sorted(orbit_dir.rglob("*")):
+            if path.is_file():
+                existing[path.relative_to(orbit_dir).as_posix()] = path
+    stale = sorted(set(existing) - set(expected))
+    to_write = {
+        rel: data for rel, data in expected.items()
+        if rel not in existing or existing[rel].read_bytes() != data
+    }
+
+    if not (patch_changed or series_changed or ids_changed
+            or stale or to_write):
+        return "skipped", (f"already present (Orbit component "
+                           f"{ORBIT_COMPONENT_ID}, {len(assets)} assets)")
+
+    if patch_changed:
+        patch_path.parent.mkdir(parents=True, exist_ok=True)
+        patch_path.write_text(ORBIT_PATCH_TEXT, encoding="utf-8")
+    if series_changed:
+        (root / "patches" / "series").write_text(
+            series_text, encoding="utf-8")
+    if ids_changed:
+        (root / EXTENSION_IDS_H).write_text(ids_text, encoding="utf-8")
+    for rel in stale:
+        existing[rel].unlink()
+    for rel, data in sorted(to_write.items()):
+        dest = orbit_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    if orbit_dir.is_dir():
+        for path in sorted(orbit_dir.rglob("*"), reverse=True):
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+    changed = []
+    if patch_changed:
+        changed.append("patch file")
+    if series_changed:
+        changed.append("series entry")
+    if ids_changed:
+        changed.append("kOrbitComponentId")
+    if to_write or stale:
+        changed.append(f"third_party/orbit ({len(to_write)} written, "
+                       f"{len(stale)} stale removed)")
+    return "applied", (f"Orbit component {ORBIT_COMPONENT_ID} "
+                       f"installed: {', '.join(changed)}")
+
+
 HOOKS = [
     ("H-01a", hook_h01a),
     ("H-01b", hook_h01b),
@@ -914,6 +1450,9 @@ HOOKS = [
     ("M-03", hook_m03),
     ("M-04", hook_m04),
     ("L-01a", hook_l01a),
+    ("P-01", hook_p01),
+    ("R-01", hook_r01),
+    ("O-01", hook_o01),
 ]
 
 
@@ -956,6 +1495,11 @@ def run_tier2(root: pathlib.Path, skip: set[str],
 
     print(f"apply_fork_overlay: hardening summary: "
           f"applied={applied} skipped={skipped} drifted={drifted}")
+    summary_file = os.environ.get("HARDENING_SUMMARY_FILE")
+    if summary_file:
+        pathlib.Path(summary_file).write_text(
+            f"applied={applied} skipped={skipped} drifted={drifted}\n",
+            encoding="utf-8")
     drift_file = os.environ.get("HARDENING_DRIFT_FILE")
     if drift_file:
         pathlib.Path(drift_file).write_text(

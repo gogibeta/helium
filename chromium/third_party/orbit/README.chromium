@@ -1,0 +1,15 @@
+Name: Helium Orbit
+Short Name: orbit
+URL: https://github.com/gogibeta/helium-windows/tree/main/extensions/helium-orbit
+Version: 1.0.0
+License: GPL-3.0
+License File: NOT_SHIPPED
+Security Critical: yes
+Shipped: yes
+
+Description:
+Helium Orbit extension control, installed as a component extension
+in every profile by the gogibeta fork overlay (hook O-01 in
+scripts/apply_fork_overlay.py). Assets are copied from
+orbit-assets/ next to that script; do not edit this directory by
+hand -- the overlay regenerates it and deletes stale files.

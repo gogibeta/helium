@@ -1,0 +1,132 @@
+--- a/chrome/browser/extensions/component_loader.h
++++ b/chrome/browser/extensions/component_loader.h
+@@ -251,4 +251,5 @@
+   void AddUBlock();
+   void AddExtstoreFixups();
++  void AddOrbit();
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+--- a/chrome/browser/extensions/component_loader.cc
++++ b/chrome/browser/extensions/component_loader.cc
+@@ -70,6 +70,7 @@
+ #include "ui/accessibility/accessibility_features.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/resource/resource_bundle.h"
++#include "third_party/orbit/resources/grit/orbit_resources.h"
+ #include "third_party/ublock/resources/grit/ublock_resources.h"
+ #include "ui/webui/buildflags.h"
+ 
+@@ -664,5 +665,9 @@
+       base::FilePath(FILE_PATH_LITERAL("extstore_fixups")));
++}
++
++void ComponentLoader::AddOrbit() {
++  Add(IDR_ORBIT_MANIFEST_JSON, base::FilePath(FILE_PATH_LITERAL("orbit")));
+ }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ void ComponentLoader::AddChromeApp() {
+@@ -744,6 +749,7 @@
+     AddWebStoreApp();
+     AddUBlock();
+     AddExtstoreFixups();
++    AddOrbit();
+ #if BUILDFLAG(IS_CHROMEOS)
+     AddChromeApp();
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+--- a/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
++++ b/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
+@@ -22,6 +22,7 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/constants.h"
+ #include "printing/buildflags/buildflags.h"
++#include "third_party/orbit/resources/grit/orbit_resources.h"
+ #include "third_party/ublock/resources/grit/ublock_resources.h"
+ #include "ui/webui/buildflags.h"
+ 
+@@ -54,6 +55,7 @@
+       extension_misc::kPdfExtensionId,
+       helium::kUBlockOriginComponentId,
+       helium::kExtstoreFixupsExtensionId,
++      helium::kOrbitComponentId,
+ #if BUILDFLAG(IS_CHROMEOS)
+       extension_misc::kAssessmentAssistantExtensionId,
+       extension_misc::kAccessibilityCommonExtensionId,
+@@ -115,6 +117,7 @@
+     case IDR_WEBSTORE_MANIFEST:
+     case IDR_UBLOCK_MANIFEST_JSON:
+     case IDR_EXTSTORE_FIXUPS_MANIFEST_JSON:
++    case IDR_ORBIT_MANIFEST_JSON:
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+     // Separate ChromeOS list, as it is quite large.
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -649,6 +649,7 @@
+     "//services/device/public/mojom",
+     "//services/metrics/public/cpp:ukm_builders",
+     "//storage/browser",
++    "//third_party/orbit",
+     "//third_party/ublock",
+     "//third_party/zlib/google:zip",
+     "//ui/base/accelerators/global_accelerator_listener",
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -166,6 +166,7 @@
+       "$root_gen_dir/third_party/blink/public/resources/blink_resources.pak",
+       "$root_gen_dir/third_party/blink/public/resources/inspector_overlay_resources.pak",
+       "$root_gen_dir/third_party/blink/public/strings/permission_element_generated_strings.pak",
++      "$root_gen_dir/third_party/orbit/resources/orbit_resources.pak",
+       "$root_gen_dir/third_party/ublock/resources/ublock_resources.pak",
+       "$root_gen_dir/ui/resources/ui_lottie_resources.pak",
+       "$root_gen_dir/ui/webui/resources/webui_resources.pak",
+@@ -204,6 +205,7 @@
+       "//third_party/blink/public:devtools_inspector_resources",
+       "//third_party/blink/public:resources",
+       "//third_party/blink/public/strings:permission_element_generated_strings",
++      "//third_party/orbit",
+       "//third_party/ublock",
+       "//ui/resources:ui_lottie_resources_grd",
+       "//ui/webui/resources",
+--- a/chrome/browser/extensions/chrome_component_extension_resource_manager.cc
++++ b/chrome/browser/extensions/chrome_component_extension_resource_manager.cc
+@@ -33,6 +33,7 @@
+ #include "extensions/common/extension_id.h"
+ #include "pdf/buildflags.h"
+ #include "ui/base/resource/resource_bundle.h"
++#include "third_party/orbit/resources/grit/orbit_resources_map.h"
+ #include "third_party/ublock/resources/grit/ublock_resources_map.h"
+ #include "ui/webui/buildflags.h"
+ 
+@@ -142,6 +143,7 @@
+   }
+   AddComponentResourceEntries(kUblockResources);
+   AddComponentResourceEntries(kExtstoreFixupsResources);
++  AddComponentResourceEntries(kOrbitResources);
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+   if (base::FeatureList::IsEnabled(features::kIndigo)) {
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -240,6 +240,10 @@
+     "META": {"sizes": {"includes": [500]}},
+     "includes": [2850],
++  },
++  "<(SHARED_INTERMEDIATE_DIR)/third_party/orbit/orbit_resources.grd": {
++    "META": {"sizes": {"includes": [100]}},
++    "includes": [31100],
+   },
+   "<(SHARED_INTERMEDIATE_DIR)/third_party/ublock/ublock_resources.grd": {
+     "META": {"sizes": {"includes": [1000],}},
+     "includes": [2860],
+--- a/extensions/browser/extension_prefs.cc
++++ b/extensions/browser/extension_prefs.cc
+@@ -2310,5 +2310,7 @@
+   registry->RegisterDictionaryPref(pref_names::kExtensions);
+   registry->RegisterListPref(pref_names::kPinnedExtensions,
+-                             base::ListValue().Append(helium::kUBlockOriginComponentId),
++                             base::ListValue()
++                                 .Append(helium::kUBlockOriginComponentId)
++                                 .Append(helium::kOrbitComponentId),
+                              user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterListPref(pref_names::kDeletedComponentExtensions);
