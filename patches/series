@@ -275,7 +275,6 @@ helium/core/disable-non-standard-auth-features.patch
 helium/core/lazy-session-restore.patch
 helium/core/enable-back-to-opener.patch
 helium/core/ridiculous-google-compat-exceptions.patch
-helium/core/disable-password-manager.patch
 helium/core/web-push-service.patch
 helium/core/ui-density-prefs.patch
 helium/core/pins/pin-state.patch
@@ -300,7 +299,6 @@ helium/core/containers/push-messaging.patch
 helium/settings/settings-page-icons.patch
 helium/settings/move-search-suggest.patch
 helium/settings/omnibox-suggestions-settings.patch
-helium/settings/remove-autofill.patch
 helium/settings/remove-profile-page-sections.patch
 helium/settings/fix-page-names.patch
 helium/settings/disable-safety-hub-page.patch
@@ -395,7 +393,6 @@ helium/ui/enable-fluent-scrollbar.patch
 helium/ui/helium-color-scheme.patch
 helium/ui/improve-flags-webui.patch
 helium/ui/ublock-show-in-settings.patch
-helium/ui/remove-autofill-link-to-password-manager.patch
 helium/ui/fix-caption-button-bounds.patch
 helium/ui/find-bar.patch
 helium/ui/custom-keyboard-shortcuts-wiring.patch
