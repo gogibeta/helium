@@ -995,7 +995,9 @@ def hook_r01(root: pathlib.Path) -> tuple[str, str]:
 # Mirrors the uBlock component mechanism (ublock-setup-sources.patch
 # + ublock-install-as-component.patch + fixups-component-setup.patch):
 # assets in chromium/third_party/orbit/ are packed into a grit .pak
-# (resource range 31100+, downstream-reserved), registered via
+# (resource range 10240+; entry MUST stay near end of
+# resource_ids.spec in ascending-id order -- grit assigner fails
+# 'Cannot jump to unvisited' otherwise, run 49887102289), via
 # ComponentLoader::AddOrbit() in AddDefaultComponents (every
 # profile), allowlisted, and pinned to the toolbar by default via
 # the kPinnedExtensions default (same pref uBlock uses).
@@ -1022,7 +1024,7 @@ ORBIT_SERIES_ENTRY = "helium/core/orbit-install-as-component.patch"
 ORBIT_SERIES_ANCHOR = "helium/core/fixups-component-setup.patch"
 EXTENSION_IDS_H = "chromium/components/helium_services/extension_ids.h"
 ORBIT_DIR_REL = "chromium/third_party/orbit"
-ORBIT_MAX_ASSET_FILES = 90  # grit resource range is 100 IDs (31100+)
+ORBIT_MAX_ASSET_FILES = 90  # grit resource range is 100 IDs (10240+)
 
 ORBIT_PATCH_TEXT = """\
 --- a/chrome/browser/extensions/component_loader.h
@@ -1135,17 +1137,17 @@ ORBIT_PATCH_TEXT = """\
    if (base::FeatureList::IsEnabled(features::kIndigo)) {
 --- a/tools/gritsettings/resource_ids.spec
 +++ b/tools/gritsettings/resource_ids.spec
-@@ -240,6 +240,10 @@
-     "META": {"sizes": {"includes": [500]}},
-     "includes": [2850],
+@@ -1787,6 +1787,10 @@
+     "META": {"sizes": {"includes": [100]}},
+     "includes": [10140],
 +  },
 +  "<(SHARED_INTERMEDIATE_DIR)/third_party/orbit/orbit_resources.grd": {
 +    "META": {"sizes": {"includes": [100]}},
-+    "includes": [31100],
++    "includes": [10240],
    },
-   "<(SHARED_INTERMEDIATE_DIR)/third_party/ublock/ublock_resources.grd": {
-     "META": {"sizes": {"includes": [1000],}},
-     "includes": [2860],
+   "<(SHARED_INTERMEDIATE_DIR)/THIS_IS_A_PLACEHOLDER.grd": {
+     "META": {"sizes": {"includes": [800]}},
+     "includes": [12000],
 --- a/extensions/browser/extension_prefs.cc
 +++ b/extensions/browser/extension_prefs.cc
 @@ -2310,5 +2310,7 @@
@@ -1316,7 +1318,7 @@ def _orbit_assets() -> dict[str, bytes]:
         assets[rel] = path.read_bytes()
     if len(assets) > ORBIT_MAX_ASSET_FILES:
         raise Drift(f"Orbit has {len(assets)} asset files, over the "
-                    f"{ORBIT_MAX_ASSET_FILES} that fit the 31100 grit "
+                    f"{ORBIT_MAX_ASSET_FILES} that fit the 10240 grit "
                     "resource range; widen the range in the O-01 patch")
     try:
         manifest = json.loads(assets["manifest.json"].decode("utf-8"))
