@@ -1137,14 +1137,15 @@ ORBIT_PATCH_TEXT = """\
    if (base::FeatureList::IsEnabled(features::kIndigo)) {
 --- a/tools/gritsettings/resource_ids.spec
 +++ b/tools/gritsettings/resource_ids.spec
-@@ -1787,6 +1787,10 @@
-     "META": {"sizes": {"includes": [100]}},
+@@ -1814,6 +1814,11 @@
      "includes": [10140],
-+  },
+   },
+ 
 +  "<(SHARED_INTERMEDIATE_DIR)/third_party/orbit/orbit_resources.grd": {
 +    "META": {"sizes": {"includes": [100]}},
 +    "includes": [10240],
-   },
++  },
++
    "<(SHARED_INTERMEDIATE_DIR)/THIS_IS_A_PLACEHOLDER.grd": {
      "META": {"sizes": {"includes": [800]}},
      "includes": [12000],
