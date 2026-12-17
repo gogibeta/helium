@@ -30,13 +30,42 @@
     return { modes: {}, deadlines: {} };
   }
 
+  function isPlainObject(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  /*
+   * Stored state is untrusted input (older versions, manual edits, partial
+   * writes): keep only well-formed entries so a corrupt value can never
+   * crash the popup/worker or arm a bogus alarm.
+   */
   function normalizeState(raw) {
     var state = defaultState();
-    if (raw && typeof raw === 'object') {
-      if (raw.modes && typeof raw.modes === 'object') state.modes = raw.modes;
-      if (raw.deadlines && typeof raw.deadlines === 'object') {
-        state.deadlines = raw.deadlines;
-      }
+    if (!isPlainObject(raw)) return state;
+    if (isPlainObject(raw.modes)) {
+      Object.keys(raw.modes).forEach(function (id) {
+        var entry = raw.modes[id];
+        if (!isPlainObject(entry)) return;
+        if (MODES.indexOf(entry.mode) === -1 || entry.mode === 'normal') return;
+        var timer = TIMER_OPTIONS.indexOf(entry.timerMinutes) !== -1
+          ? entry.timerMinutes
+          : 0;
+        state.modes[id] = {
+          mode: entry.mode,
+          timerMinutes: entry.mode === 'ondemand' ? timer : 0
+        };
+      });
+    }
+    if (isPlainObject(raw.deadlines)) {
+      Object.keys(raw.deadlines).forEach(function (id) {
+        var deadline = raw.deadlines[id];
+        var entry = state.modes[id];
+        if (typeof deadline === 'number' && isFinite(deadline) &&
+            deadline > 0 && entry && entry.mode === 'ondemand' &&
+            entry.timerMinutes > 0) {
+          state.deadlines[id] = deadline;
+        }
+      });
     }
     return state;
   }
@@ -156,10 +185,12 @@
   function extendAutoStop(id, extraMinutes) {
     return withLock(function () {
       return loadState().then(function (state) {
+        // Only extend a live countdown. If the extension was stopped (or
+        // its timer cancelled) after the popup rendered, arming a fresh
+        // deadline here would leave a phantom timer behind.
+        if (typeof state.deadlines[id] !== 'number') return null;
         var now = Date.now();
-        var base = typeof state.deadlines[id] === 'number'
-          ? Math.max(now, state.deadlines[id])
-          : now;
+        var base = Math.max(now, state.deadlines[id]);
         var deadline = base + extraMinutes * 60000;
         state.deadlines[id] = deadline;
         return saveState(state).then(function () {

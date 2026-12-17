@@ -202,6 +202,9 @@
         modeSelect.appendChild(option);
       });
       modeSelect.value = entry.mode;
+      // Locked while a toggle/bulk run is in flight: changing mode mid-run
+      // (e.g. to Always Run during Stop All) must not race the run.
+      modeSelect.disabled = !!busy[info.id] || bulkBusy;
       modeSelect.addEventListener('change', function () {
         onModeChange(info, modeSelect.value, entry.timerMinutes);
       });
@@ -220,6 +223,7 @@
         timerSelect.appendChild(option);
       });
       timerSelect.value = String(entry.timerMinutes);
+      timerSelect.disabled = !!busy[info.id] || bulkBusy;
       timerSelect.addEventListener('change', function () {
         onTimerChange(info, Number(timerSelect.value));
       });
@@ -238,6 +242,7 @@
         var extend = el('button', 'extend-btn', '+15m');
         extend.type = 'button';
         extend.dataset.focusKey = 'extend:' + info.id;
+        extend.disabled = !!busy[info.id] || bulkBusy;
         extend.setAttribute(
           'aria-label', 'Extend auto-stop for ' + info.name + ' by 15 minutes');
         extend.addEventListener('click', function () { onExtend(info); });
@@ -520,29 +525,48 @@
     bulkBusy = true;
     hideMessage();
     render();
-    var failures = [];
-    var chain = Promise.resolve();
-    targets.forEach(function (info) {
-      chain = chain.then(function () {
-        return setEnabledFriendly(info, enabled)
-          .then(function () {
-            return enabled ? afterStart(info) : S.cancelAutoStop(info.id);
-          })
-          .catch(function (err) { failures.push(errorMessage(err)); });
+    // The background worker owns the run: popup JS dies when the popup
+    // closes, which would abandon a bulk run half-way. If the worker is
+    // unreachable, fall back to running it here.
+    chrome.runtime.sendMessage({
+      type: 'orbit-bulk',
+      enabled: enabled,
+      ids: targets.map(function (info) { return info.id; })
+    }).then(function (result) {
+      if (!result || typeof result.succeeded !== 'number') {
+        throw new Error('No result from background worker.');
+      }
+      return result;
+    }).catch(function () {
+      var failures = [];
+      var chain = Promise.resolve();
+      targets.forEach(function (info) {
+        chain = chain.then(function () {
+          return setEnabledFriendly(info, enabled)
+            .then(function () {
+              return enabled ? afterStart(info) : S.cancelAutoStop(info.id);
+            })
+            .catch(function (err) { failures.push(errorMessage(err)); });
+        });
       });
-    });
-    chain.then(function () {
+      return chain.then(function () {
+        return {
+          succeeded: targets.length - failures.length,
+          failures: failures
+        };
+      });
+    }).then(function (result) {
       bulkBusy = false;
-      var succeeded = targets.length - failures.length;
+      var failures = result.failures || [];
       if (failures.length) {
         showMessage(
-          doneText(succeeded, targets.length) + ' ' + failures[0] +
+          doneText(result.succeeded, targets.length) + ' ' + failures[0] +
           (failures.length > 1
             ? ' (and ' + (failures.length - 1) + ' more like it)'
             : ''),
           true);
       } else {
-        showMessage(doneText(succeeded, targets.length), false);
+        showMessage(doneText(result.succeeded, targets.length), false);
       }
       return load();
     });

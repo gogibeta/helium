@@ -2,112 +2,241 @@
 
 **Every extension. One switch.**
 
-Orbit is a small Manifest V3 extension bundled with the Helium Windows fork
-(it is also shipped as a standalone ZIP fallback). It lists **every**
-extension in the profile — not just wallets — and lets you start and stop
-each one from a single popup, so heavy extensions only run when you want
-them to and sit at 0 MB the rest of the time.
+Version 1.0.1 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` only
 
-## What it does
+Orbit lists **every** extension in the profile — wallets, password
+managers, blockers, everything — and lets you start and stop each one from
+a single popup. Heavy extensions run only when you want them to and sit at
+**0 MB RAM** the rest of the time.
 
-- **All extensions, one list.** Search, plus filter chips: All, Running,
-  Stopped, Always-On, On-Demand. Counts in the header.
-- **Start / Stop per extension**, with a switch on every row.
-- **Start All / Stop All.** Stop All never touches Always-Run extensions or
+Orbit ships in two forms:
+
+1. **Built into the Helium Windows fork** as a component extension (like
+   the bundled content blocker): it appears automatically in **every**
+   profile, one copy inside the browser, nothing to install per profile.
+2. **This standalone ZIP**, for stock/official Helium: you load it unpacked
+   manually, **per profile**. With many profiles (e.g. 37), prefer the
+   fork form; use this ZIP to test Orbit in your main profile first.
+
+---
+
+## Install (standalone ZIP, official Helium)
+
+1. Download `helium-orbit-extension.zip` and **extract it** to a folder you
+   will keep (for example `Documents\helium-orbit`). Do not delete the
+   folder afterwards — the browser loads the extension from it.
+2. In Helium, open `helium://extensions`.
+3. Turn on **Developer mode** (top-right toggle).
+4. Click **Load unpacked** and select the extracted folder (the one
+   containing `manifest.json`).
+5. Pin Orbit: click the puzzle-piece/extensions button in the toolbar and
+   pin **Helium Orbit — Extension Control** so its icon stays visible.
+6. Repeat in each profile where you want it (standalone form only). Your
+   mode/timer settings are stored **per profile**, separately.
+
+Helium may show a "developer mode extensions" reminder on startup. That is
+normal for unpacked extensions. The fork's built-in form has no such
+reminder and needs no Developer mode.
+
+### Update (standalone)
+
+Extract the new ZIP over the same folder, then on `helium://extensions`
+click Orbit's reload (↻) button. Settings survive.
+
+### Uninstall (standalone)
+
+On `helium://extensions`, click **Remove** on Orbit. This deletes Orbit's
+stored modes/timers for that profile. Extensions Orbit had stopped stay
+stopped until you turn them back on yourself — check the list before
+removing if that matters.
+
+---
+
+## Using Orbit
+
+Click the Orbit toolbar icon. You get:
+
+- **Header counts** — total / running / stopped in this profile.
+- **Search** — matches name, description, and extension ID.
+- **Filter chips** — All, Running, Stopped, Always-On, On-Demand, each
+  with a live count.
+- **Start All / Stop All** — bulk control (details below).
+- **One row per extension**: icon, name, version, description, status
+  badges, mode controls, and a Start/Stop switch.
+
+### Status badges
+
+| Badge | Meaning |
+| --- | --- |
+| **Running** | Extension is on and using RAM/CPU. |
+| **Stopped — 0 MB** | Extension is fully off: no process, no page injection, no RAM. |
+| **Always On** | Locked by the browser (built-in component or policy-installed). Cannot be turned off here; switch is disabled with an explanation. |
+| **Always Run** | You pinned it on (mode below). |
+| **On-Demand** | You set it to run only when started (mode below). |
+| **Bundled with Helium / Managed by policy / Developer / Sideloaded** | Where the extension came from. |
+
+### The three modes (per extension)
+
+Set with the dropdown on each row. Stored locally in the profile.
+
+- **Normal** (default) — manual Start/Stop only. Nothing automatic.
+- **Always Run** — pinned on:
+  - Excluded from **Stop All**; never auto-stopped by a timer.
+  - Choosing Always Run starts it immediately.
+  - Started automatically when the browser opens.
+  - If Orbit finds it stopped, a banner offers **Start it / Start them**.
+  - Manual Stop still works and is respected until the next browser start
+    or until you press Start — Orbit never fights you.
+- **On-Demand** — stays stopped (0 MB) until you press **Start**:
+  - Optional **auto-stop timer**: Off, 10, 15, 30, or 60 minutes. The
+    countdown starts when the extension starts (however it was started —
+    Orbit switch, Start All, or the extensions page).
+  - The row shows a live **"Stops in m:ss"** countdown and a **+15m**
+    button to extend.
+  - Changing the timer length restarts the countdown from now.
+  - Manual Stop, switching mode, or turning the timer Off cancels the
+    countdown.
+  - **In-use caveat:** Orbit cannot see tabs, pages, or activity inside
+    other extensions (that would need tab/host permissions it deliberately
+    does not request). A timer therefore stops its extension when time
+    runs out **even if it was just used** — e.g. mid-login with a wallet.
+    Use +15m, a longer timer, or Always Run for anything you cannot have
+    interrupted.
+
+### Start All / Stop All
+
+- **Stop All** stops every running extension **except** Always-Run and
   locked Always-On ones.
-- **Locked extensions are shown, not hidden.** Built-in component
-  extensions (for example the bundled content blocker), policy-installed
-  extensions, and anything else the browser refuses to disable appear as
-  **Always On** with an explanation, and their switch is disabled.
-- **Three modes per extension**, stored locally:
-  - **Normal** — manual start/stop, nothing automatic.
-  - **Always Run** — pinned on. Excluded from Stop All, never
-    auto-stopped, started when the browser opens, and if Orbit finds it
-    stopped the popup offers to start it (choosing Always Run in the popup
-    starts it immediately).
-  - **On-Demand** — stays stopped until you press Start. Optional
-    auto-stop timer: Off, 10, 15, 30, or 60 minutes. The popup shows a
-    live countdown with a **+15m** extend button. A manual Stop or a mode
-    change cancels the timer.
-- **Status badges**: Running, Stopped — 0 MB, Always On, Always Run,
-  On-Demand.
+- **Start All** starts every stopped, non-locked extension — including
+  On-Demand ones (their timers arm as usual). If you keep something
+  On-Demand specifically to stay off, do not use Start All blindly.
+- Bulk runs execute in Orbit's background worker, so **closing the popup
+  does not abandon the run half-way**. Reopen Orbit to see the result;
+  failures are reported in the popup.
+- Starting can be refused by the browser when an extension needs your
+  confirmation (for example it asked for new permissions). Orbit reports
+  which ones failed; press Start on that row to review and approve.
 
-## Honest limitations
+---
 
-Orbit talks only to the `chrome.management` API, which can say whether an
-extension is on or off and nothing more. Within that contract:
+## RAM and disk: what Orbit does and does not fix
 
-- Orbit **cannot see tabs, pages, hosts, or activity** inside other
-  extensions — that would need tab/host/scripting permissions, which Orbit
-  deliberately does not request. So there is no "in use right now"
-  detection: an On-Demand timer stops its extension when time runs out
-  even if it was used a second ago. Use the +15m extend button, or pick a
-  longer timer.
-- Always-Run extensions are never auto-stopped, and manual Stop always
-  works (including on Always-Run and On-Demand extensions; Orbit respects
-  a manual stop of an Always-Run extension until the next browser start
-  or until you press Start in the popup).
-- Starting an extension can be refused by the browser when it needs a
-  user confirmation, for example after a permissions increase. Orbit
-  surfaces that error in the popup; pressing Start there is the approval
-  path. The background worker cannot show that prompt.
-- Themes and apps are not listed, and Orbit does not list itself.
-- Auto-stop uses `chrome.alarms`, so timing follows the browser's alarm
-  scheduling and can land a little after the exact deadline if the
-  browser is busy or was closed; overdue timers are reconciled on the
-  next browser start.
+- **RAM: yes.** A stopped extension has no background process and injects
+  nothing into pages: 0 MB. With many profiles open, stopping heavy
+  extensions (wallets, password managers) in profiles where they are idle
+  is the single biggest RAM saving available without closing profiles.
+- **Disk: no.** Stopping does not delete an extension's stored data.
+  Example: Bitwarden installed in 37 profiles keeps its per-profile vault
+  cache/storage in all 37 even while stopped (that duplication is where
+  gigabytes go). To reclaim disk, **remove** the extension from profiles
+  that do not need it — or, in the Helium fork, switch to the built-in
+  password manager (no per-profile extension copy or process; password
+  database is tiny) and remove Bitwarden.
+  - Note: built-in passwords are **per profile** with no cross-profile
+    sync, unlike Bitwarden's synced vault. Import (e.g. Bitwarden CSV
+    export) into the profiles where you actually need them.
+- Orbit itself is tiny (a few JS/HTML/CSS files + icons) and, in fork
+  form, exists once inside the browser for all profiles.
 
-## Security contract
+---
+
+## Permissions and privacy (security contract)
 
 Orbit is built to be auditable at a glance:
 
-- Permissions are exactly `management`, `alarms`, and `storage`. No host
-  permissions, no optional permissions, no content scripts, no tab or
-  scripting access.
-- Content Security Policy for extension pages:
+- Permissions are exactly **`management`** (list/start/stop extensions),
+  **`alarms`** (auto-stop timers), and **`storage`** (your modes/timers,
+  stored locally). No host permissions, no optional permissions, no
+  content scripts, no tab/scripting access.
+- **Zero network.** Content Security Policy:
   `default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' chrome: data:; object-src 'none'`
-  (`chrome:` is only so other extensions' icons can be shown.)
-- Vanilla JavaScript, no libraries, no build step. No network requests of
-  any kind, no external URLs anywhere in the code, no dynamic code
-  execution. Extension names/descriptions are rendered as text, never as
-  markup.
-- Icons are local PNGs generated programmatically (orbit rings); there
-  are no external assets.
-- The manifest intentionally has no `key` field; the component-extension
-  wiring in the Helium build assigns Orbit's identity.
-- All state (modes, deadlines) stays in `chrome.storage.local` on the
-  device.
+  (`chrome:` exists only so other extensions' icons can be displayed.)
+  No fetch/XHR/WebSocket, no external URLs, no libraries, no build step,
+  no dynamic code execution, no analytics. Everything stays on the device.
+- Extension names/descriptions are untrusted text and are rendered with
+  `textContent` only — never as markup — so a malicious extension name
+  cannot inject HTML into Orbit.
+- The manifest has no `key` field; in the fork build, component-extension
+  wiring assigns Orbit's identity. Loaded unpacked, the browser assigns a
+  local ID from the folder path.
+- A lint script in the repo enforces this contract (permissions, CSP, no
+  network/dynamic-code patterns, icons, deterministic ZIP) and fails the
+  build on any violation: `python3 scripts/lint_orbit_extension.py`.
 
-The contract is enforced by the lint script (see below), which fails on
-any extra permission, host permission, content script, CSP change,
-external URL, network/dynamic-code API, inline script, or missing file.
+---
+
+## Limitations (honest list)
+
+- Orbit **cannot toggle locked extensions**: built-in component
+  extensions (including Orbit itself and the bundled content blocker in
+  fork form), policy/force-installed extensions, and anything else the
+  browser marks non-disableable. They are shown as Always On with the
+  reason, not hidden.
+- Orbit does not list itself, themes, or apps — extensions only.
+- No in-use detection (see the timer caveat above). Orbit only knows
+  on/off, by design.
+- Auto-stop uses `chrome.alarms`; timing follows the browser's alarm
+  scheduling and can land slightly after the deadline if the browser is
+  busy or was closed. Overdue timers are reconciled at next browser start:
+  still-running On-Demand extensions past their deadline are stopped then.
+- Always-Run auto-start at browser launch can be refused if the browser
+  wants a confirmation prompt (permissions increase). The popup banner /
+  Start button is the approval path.
+- Settings are per profile. There is no sync of modes/timers between
+  profiles or devices (that would need network/sync access Orbit refuses).
+- Standalone form: manual install per profile, Developer mode required,
+  possible startup reminder, folder must stay in place. Fork form removes
+  all of that.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| Orbit icon missing | Puzzle-piece button → pin Orbit. In fork form, existing profiles may need this one manual pin. |
+| "Load unpacked" rejects the folder | Select the folder **containing `manifest.json`**, not the ZIP and not a parent folder. Re-extract if files are missing. |
+| Extension won't start | Read Orbit's error message. Usually a permissions-increase approval: press Start on its row and approve, or check `helium://extensions`. |
+| Timer stopped something mid-use | Expected without in-use detection. Extend with +15m next time, lengthen the timer, or use Always Run. |
+| Always-Run extension found stopped | Banner → **Start it**. If it keeps stopping, check whether something else (policy, another manager extension) is disabling it. |
+| Counts/list look stale | Close and reopen the popup; it also live-reloads on extension changes. |
+| Orbit row missing from its own list | By design — Orbit never lists itself. |
+| uBlock/content blocker has no working switch | By design — component extensions are Always On. |
+
+---
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `manifest.json` | MV3 manifest: popup, service worker, icons, CSP, the three permissions. |
-| `popup.html` / `popup.css` / `popup.js` | The ~400px popup UI. Dark and light via `prefers-color-scheme`. |
-| `background.js` | Service worker: arms auto-stop alarms, fires them after re-checking mode and deadline, reconciles on install/startup. |
-| `shared.js` | Storage schema and mode/timer helpers shared by popup and background. |
+| `popup.html` / `popup.css` / `popup.js` | ~400px popup UI, dark/light via `prefers-color-scheme`, keyboard-focus preserving, reduced-motion aware. |
+| `background.js` | Service worker: arms/fires auto-stop alarms (re-checking mode + deadline), reconciles on install/startup, runs bulk Start/Stop All, cleans state on stop/uninstall. |
+| `shared.js` | Storage schema and mode/timer helpers shared by popup and worker; sanitizes stored state; serializes read-modify-write. |
 | `icons/icon{16,32,48,128}.png` | Locally generated orbit icons. |
+| `README.md` | This file. |
 
-## Lint and packaging
+## Changelog
 
-From the `helium-windows` repo root:
+### 1.0.1 — bug-fix release
 
-```sh
-python3 scripts/lint_orbit_extension.py
-python3 scripts/lint_orbit_extension.py --zip-out helium-orbit.zip
-```
+- **Bulk runs survive popup close.** Start All / Stop All previously ran in
+  popup JavaScript and were abandoned half-way if the popup closed. They
+  now run in the background worker (which re-validates locked/Always-Run
+  rules itself), with a popup fallback if the worker is unreachable.
+- **Mode/timer/extend controls lock during a toggle or bulk run**, so a
+  mode change (e.g. to Always Run) cannot race a Stop All already in
+  flight.
+- **Stored state is sanitized on load**: malformed modes/deadlines (old
+  versions, partial writes, manual edits) are dropped instead of crashing
+  the popup/worker or arming bogus alarms.
+- **+15m extend no longer arms a phantom timer** if the extension was
+  stopped after the popup rendered; it only extends a live countdown.
+- **Popup height fits Chrome's 600px cap**: list height reduced so
+  header, toolbar, and footer stay visible without scrolling the popup.
 
-The lint validates the manifest contract, greps the code for forbidden
-patterns, checks the icon PNGs, and exits nonzero on any violation.
-`--zip-out` additionally writes a deterministic ZIP (sorted entries, fixed
-timestamps) suitable for the release fallback, and prints its SHA-256.
-`--dir PATH` lints a copy of the extension elsewhere.
+### 1.0.0
 
-## Trying it unpacked
-
-Open the browser's extensions page, enable Developer mode, choose
-"Load unpacked", and select this folder.
+- Initial release: all-extension list with search/filters/counts,
+  Start/Stop per extension, Start All / Stop All (Always-Run and locked
+  excluded from Stop All), Normal / Always Run / On-Demand modes,
+  auto-stop timers with countdown and +15m extend, locked-extension
+  explanations, zero-network security contract with enforcing lint.

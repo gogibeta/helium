@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Helium Orbit — Extension Control",
   "description": "Every extension. One switch. Start, stop, and schedule every extension from one place.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "permissions": [
     "management",
     "alarms",
