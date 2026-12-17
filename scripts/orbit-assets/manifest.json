@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Helium Orbit — Extension Control",
   "description": "Every extension. One switch. Start, stop, and schedule extensions; hibernate inactive tabs and watch RAM.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "permissions": [
     "management",
     "alarms",

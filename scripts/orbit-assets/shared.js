@@ -30,6 +30,17 @@
   var MAX_TABS_MIN = 5;
   var MAX_TABS_MAX = 500;
   var WHITELIST_MAX = 100;
+  /* Startup (lazy-restore) sweep: restored tabs are discarded in repeated
+   * sweeps for this long after browser start, because Chromium's restore
+   * loader creates/loads them progressively (up to 20 background tabs).
+   * Grace = time the user gets to click tabs they want kept; default 30s
+   * (alarm floor is 30s, and most restored tabs finish loading inside it,
+   * so a shorter default mainly trades user intent for a lower peak).
+   * Aggressive mode caps grace at 5s. */
+  var STARTUP_WINDOW_MS = 120000;
+  var STARTUP_GRACE_DEFAULT_SECONDS = 30;
+  var STARTUP_GRACE_OPTIONS = [0, 5, 15, 30, 60, 120];
+  var STARTUP_AGGRESSIVE_GRACE_SECONDS = 5;
 
   /* Recommendation thresholds (see computeRecommendations + README). */
   var HEAVY_IDLE_MINUTES = 15;
@@ -68,6 +79,7 @@
       /* Default on, but it only ever acts while hibernation itself is
        * enabled and the tabs permission is granted (see README). */
       startupDiscard: true,
+      startupGraceSeconds: STARTUP_GRACE_DEFAULT_SECONDS,
       whitelist: []
     };
   }
@@ -126,6 +138,27 @@
     return n;
   }
 
+  function clampStartupGraceSeconds(value) {
+    var n = typeof value === 'number' ? value : Number(value);
+    if (!isFinite(n)) return STARTUP_GRACE_DEFAULT_SECONDS;
+    n = Math.round(n);
+    var best = STARTUP_GRACE_OPTIONS[0];
+    STARTUP_GRACE_OPTIONS.forEach(function (option) {
+      if (Math.abs(option - n) < Math.abs(best - n)) best = option;
+    });
+    return best;
+  }
+
+  /* Effective grace: Aggressive never waits longer than 5s. */
+  function startupGraceMs(cfg) {
+    var seconds = clampStartupGraceSeconds(
+      cfg && cfg.startupGraceSeconds);
+    if (cfg && cfg.aggressive) {
+      seconds = Math.min(seconds, STARTUP_AGGRESSIVE_GRACE_SECONDS);
+    }
+    return seconds * 1000;
+  }
+
   function normalizeHibernate(raw) {
     var out = defaultHibernate();
     if (!isPlainObject(raw)) return out;
@@ -133,6 +166,8 @@
     out.includePinned = raw.includePinned === true;
     out.aggressive = raw.aggressive === true;
     out.startupDiscard = raw.startupDiscard !== false;
+    out.startupGraceSeconds =
+      clampStartupGraceSeconds(raw.startupGraceSeconds);
     out.minutes = clampHibernateMinutes(raw.minutes);
     out.maxTabs = clampMaxTabs(raw.maxTabs);
     out.whitelist = sanitizeWhitelist(raw.whitelist);
@@ -204,12 +239,15 @@
     state.hibernate = normalizeHibernate(raw.hibernate);
     if (isPlainObject(raw.startup) &&
         typeof raw.startup.at === 'number' && raw.startup.at > 0 &&
-        Date.now() - raw.startup.at < 10 * 60000) {
+        Date.now() - raw.startup.at < 10 * 60000 &&
+        raw.startup.at <= Date.now() + 60000) {
       state.startup = {
         at: raw.startup.at,
         used: (Array.isArray(raw.startup.used) ? raw.startup.used : [])
           .filter(function (id) { return Number.isInteger(id) && id > 0; })
-          .slice(0, 2000)
+          .slice(0, 2000),
+        discarded: (Number.isInteger(raw.startup.discarded) &&
+          raw.startup.discarded > 0) ? raw.startup.discarded : 0
       };
     }
     state.lastActive = normalizeLastActive(raw.lastActive);
@@ -512,7 +550,7 @@
          * tab) is not user use: only activation counts, otherwise
          * startup discard would protect the whole restored session. */
         if (countsAsStartupUse !== false && state.startup &&
-            at - state.startup.at < 10 * 60000 &&
+            at - state.startup.at < STARTUP_WINDOW_MS &&
             state.startup.used.indexOf(tabId) === -1) {
           state.startup.used.push(tabId);
         }
@@ -705,25 +743,35 @@
   }
 
   function discardOne(tabId) {
+    /* Always an explicit id: discard() with no id discards the
+     * least-important tab process-wide, possibly in another profile. */
+    if (!Number.isInteger(tabId) || tabId <= 0) {
+      return Promise.resolve(false);
+    }
     return chrome.tabs.discard(tabId).then(function (tab) {
+      /* The returned tab may carry a NEW id after discard; only its
+       * discarded flag matters, ids are never cached across a discard. */
       return !!(tab && tab.discarded);
     }, function () { return false; });
   }
 
+  /* Small parallel batches: sequential discards let Chromium's restore
+   * loader keep loading the rest while Orbit works through the list. */
   function discardTabs(tabs) {
     var discarded = 0;
     var failed = 0;
-    var chain = Promise.resolve();
-    tabs.forEach(function (tab) {
-      chain = chain.then(function () {
+    var list = (tabs || []).slice();
+    function batch() {
+      if (!list.length) {
+        return Promise.resolve({ discarded: discarded, failed: failed });
+      }
+      return Promise.all(list.splice(0, 4).map(function (tab) {
         return discardOne(tab.id).then(function (ok) {
           if (ok) discarded++; else failed++;
         });
-      });
-    });
-    return chain.then(function () {
-      return { discarded: discarded, failed: failed };
-    });
+      })).then(batch);
+    }
+    return batch();
   }
 
   /* Hibernate tabs. ignoreAge=true is the manual "Hibernate all
@@ -753,40 +801,87 @@
     });
   }
 
-  /* Called on browser startup (runtime.onStartup) only — never on a
-   * service-worker restart, so newly used tabs are safe. */
+  /* Mark a startup sweep window. Idempotent inside the window: duplicate
+   * triggers (onStartup + onInstalled + first-wake check) must not reset
+   * the used set or restart the grace clock. */
   function markStartupPending(now) {
     var at = typeof now === 'number' ? now : Date.now();
     return withLock(function () {
       return loadState().then(function (state) {
-        state.startup = { at: at, used: [] };
+        if (state.startup && at - state.startup.at < STARTUP_WINDOW_MS &&
+            state.startup.at <= at + 60000) {
+          return state.startup;
+        }
+        state.startup = { at: at, used: [], discarded: 0 };
+        return saveState(state).then(function () { return state.startup; });
+      });
+    });
+  }
+
+  function clearStartupPending() {
+    return withLock(function () {
+      return loadState().then(function (state) {
+        if (!state.startup) return null;
+        state.startup = null;
         return saveState(state);
       });
     });
   }
 
-  /* Fired by the startup alarm ~1 minute after launch. Clears the
-   * pending marker whatever happens, so it can never fire twice. */
+  /* One startup sweep. Called repeatedly during the window (timers,
+   * alarms, tab-created/updated events): Chromium loads restored tabs
+   * progressively, discarding a still-loading tab can fail or be undone,
+   * and late-created restored tabs appear after the first query — so a
+   * single one-shot discard misses tabs. The marker is kept until the
+   * window ends; sweeps are idempotent because discarded/used/protected
+   * tabs are never re-selected. Before the grace instant this is a no-op
+   * (waiting:true) so tabs the user clicks are recorded as used first. */
   function runStartupDiscard(now) {
     var at = typeof now === 'number' ? now : Date.now();
     return hasOptionalPermissions(['tabs']).then(function (granted) {
       if (!granted || !chrome.tabs || !chrome.tabs.query) {
-        return { denied: true, discarded: 0, failed: 0, considered: 0 };
+        return { denied: true, discarded: 0, failed: 0, considered: 0,
+                 waiting: false, done: false };
       }
-      return chrome.tabs.query({}).then(function (tabs) {
-        return loadState().then(function (state) {
-          var targets = selectStartupDiscardTabs(tabs, state, at);
-          return withLock(function () {
-            return loadState().then(function (fresh) {
-              fresh.startup = null;
-              return saveState(fresh);
-            });
-          }).then(function () { return discardTabs(targets); })
-            .then(function (result) {
+      return loadState().then(function (state) {
+        if (!state.startup) {
+          return { denied: false, discarded: 0, failed: 0, considered: 0,
+                   waiting: false, done: true };
+        }
+        if (at - state.startup.at >= STARTUP_WINDOW_MS) {
+          return clearStartupPending().then(function () {
+            return { denied: false, discarded: 0, failed: 0,
+                     considered: 0, waiting: false, done: true };
+          });
+        }
+        var graceMs = startupGraceMs(state.hibernate);
+        if (at - state.startup.at < graceMs) {
+          return { denied: false, discarded: 0, failed: 0, considered: 0,
+                   waiting: true, done: false,
+                   retryInMs: graceMs - (at - state.startup.at) };
+        }
+        return chrome.tabs.query({}).then(function (tabs) {
+          /* Re-read state: a tab activated while the query ran is used. */
+          return loadState().then(function (fresh) {
+            var targets = selectStartupDiscardTabs(tabs, fresh, at);
+            return discardTabs(targets).then(function (result) {
               result.denied = false;
               result.considered = tabs.length;
-              return result;
+              result.waiting = false;
+              result.done = false;
+              if (!result.discarded) return result;
+              return withLock(function () {
+                return loadState().then(function (latest) {
+                  if (latest.startup) {
+                    latest.startup.discarded =
+                      (latest.startup.discarded || 0) + result.discarded;
+                    return saveState(latest);
+                  }
+                  return null;
+                });
+              }).then(function () { return result; });
             });
+          });
         });
       });
     });
@@ -1464,7 +1559,12 @@
     selectAutoDiscardTabs: selectAutoDiscardTabs,
     selectStartupDiscardTabs: selectStartupDiscardTabs,
     markStartupPending: markStartupPending,
+    clearStartupPending: clearStartupPending,
     runStartupDiscard: runStartupDiscard,
+    STARTUP_WINDOW_MS: STARTUP_WINDOW_MS,
+    STARTUP_GRACE_OPTIONS: STARTUP_GRACE_OPTIONS,
+    clampStartupGraceSeconds: clampStartupGraceSeconds,
+    startupGraceMs: startupGraceMs,
     OPTIONAL_PERMISSIONS: OPTIONAL_PERMISSIONS,
     HIBERNATE_MIN_MINUTES: HIBERNATE_MIN_MINUTES,
     HIBERNATE_MAX_MINUTES: HIBERNATE_MAX_MINUTES,

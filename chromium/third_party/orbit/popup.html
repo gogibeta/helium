@@ -201,11 +201,26 @@
           <label for="hibernate-startup">Hibernate restored tabs on startup</label>
           <input id="hibernate-startup" class="check" type="checkbox">
         </div>
-        <p class="card-note">
-          About a minute after the browser starts, restored inactive
-          tabs hibernate (active, pinned, audible, whitelisted, and
-          tabs you already clicked are kept). Only while automatic
-          hibernation above is on.
+        <div class="setting-row">
+          <label for="hibernate-startup-grace">Startup grace</label>
+          <span class="minutes-wrap">
+            <select id="hibernate-startup-grace" class="num-input">
+              <option value="0">0 seconds</option>
+              <option value="5">5 seconds</option>
+              <option value="15">15 seconds</option>
+              <option value="30">30 seconds</option>
+              <option value="60">60 seconds</option>
+              <option value="120">120 seconds</option>
+            </select>
+          </span>
+        </div>
+        <p class="card-note" id="startup-note">
+          Browsers reload up to 20 restored tabs on startup. After the
+          grace period Orbit hibernates restored inactive tabs in
+          repeated sweeps for 2 minutes (active, pinned, audible,
+          whitelisted, and tabs you already clicked are kept; Aggressive
+          caps grace at 5 seconds). Only while automatic hibernation
+          above is on and Tabs &amp; RAM is enabled.
         </p>
         <div class="setting-row">
           <label for="hibernate-whitelist">Never hibernate these sites</label>

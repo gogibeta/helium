@@ -2,7 +2,7 @@
 
 **Every extension. One switch.**
 
-Version 1.1.0 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` (plus optional `tabs` + `system.memory`, only if you enable Tabs & RAM)
+Version 1.2.0 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` (plus optional `tabs` + `system.memory`, only if you enable Tabs & RAM)
 
 Orbit lists **every** extension in the profile — wallets, password
 managers, blockers, everything — and lets you start and stop each one from
@@ -193,15 +193,26 @@ hibernated first. All protections above still apply. A hibernated
 Orbit never wakes a hibernated tab itself (no reload/activation calls,
 no remote favicon fetch).
 
-**Startup hibernation (default on, gated).** About a minute after the
-browser starts, restored inactive tabs are hibernated — like Vivaldi's
-Lazy Load Restored Tabs, applied after restore — except the active,
-pinned (unless included), audible, whitelisted, internal, and
-browser-protected tabs, and any tab you already clicked during that
-first minute. It only ever runs while automatic hibernation is on and
-the `tabs` permission is granted; turn it off in the same card if you
-prefer restored tabs to load. A service-worker restart never triggers
-it, so tabs you are using are never re-hibernated by it.
+**Startup hibernation / Lazy Restore (default on, gated).** Chromium
+(Brave/Chrome/Edge) progressively reloads up to 20 restored background
+tabs on startup — there is no lazy-restore flag, and Memory Saver only
+discards later, after inactivity. Orbit counters it: after a **startup
+grace** period (default **30 seconds**, adjustable 0/5/15/30/60/120;
+Aggressive caps it at 5s) it hibernates restored inactive tabs in
+**repeated sweeps for 2 minutes** (every 2s to 30s, then every 10s,
+plus tab-created/loaded retries and an alarm backup), because restored
+tabs are created and loaded progressively and discarding a still-loading
+tab can fail. Excepted: the active, pinned (unless included), audible,
+whitelisted, internal, and browser-protected tabs, and any tab you
+clicked during the grace period. It only runs while automatic
+hibernation is on and the `tabs` permission is granted (the popup says
+so plainly if permission is missing). Startup is detected via
+`runtime.onStartup` **and** a `storage.session` first-wake marker, so
+unpacked/component installs that never see `onStartup` still sweep;
+mid-session updates and service-worker restarts never trigger it.
+Honest limit: this is *near*-lazy — tabs may partially load during the
+grace period before being discarded; only a browser patch (Helium,
+Vivaldi) prevents the load entirely.
 
 **Never-hibernate whitelist.** Enter domains (comma/newline separated,
 e.g. `example.com, mail.example.org`); subdomains are included.
@@ -511,6 +522,23 @@ Orbit is built to be auditable at a glance:
   enforces this contract on every build.
 
 ## Changelog
+
+### 1.2.0 — Lazy Restore startup sweep + bug hunt
+- Fixed startup hibernation never firing in common installs: it relied
+  solely on `runtime.onStartup` (unpacked `--load-extension`/CDP and
+  component forms may never see it) and a single 1-minute alarm that
+  cleared its marker before discarding, so one failed/loading tab or a
+  late-created restored tab meant no retry and restored tabs stayed
+  loaded for the full idle period.
+- Now: session-marker first-wake detection, configurable startup grace
+  (default 30s, Aggressive ≤5s), repeated sweeps for 2 minutes with
+  discard-while-loading retries, parallel discard batches, explicit
+  tab ids only, marker kept until the window ends, permission-missing
+  warning in the popup.
+- Bug hunt: corrupt/future-dated stored state sanitized (startup marker,
+  grace, whitelist), duplicate startup triggers no longer reset the
+  used-tab set, settings churn no longer cancels a pending startup
+  sweep, tab-id-change-after-discard handled.
 
 ### 1.1.0 — tab hibernation + live Tabs & RAM dashboard
 

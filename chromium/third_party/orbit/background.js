@@ -217,34 +217,110 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
   return false;
 });
 
+/* ---- startup (lazy-restore) sweep scheduling ----
+ * Chromium progressively loads up to 20 restored background tabs, so one
+ * discard pass misses late/loading tabs. Sweeps run at the grace instant,
+ * then every 2s to 30s and every 10s to 120s after browser start (timers
+ * while this worker lives), with a 30s-period alarm as backup if the
+ * worker is terminated mid-window. Tab-created/updated events during the
+ * window also trigger a debounced sweep (retry discard-while-loading). */
+var startupSweepTimer = null;
+var startupSweepRunning = false;
+
+function scheduleStartupSweep(delayMs) {
+  if (startupSweepTimer !== null) return;
+  startupSweepTimer = setTimeout(function () {
+    startupSweepTimer = null;
+    runStartupSweep();
+  }, Math.max(0, delayMs));
+}
+
+function runStartupSweep() {
+  if (startupSweepRunning) { scheduleStartupSweep(1000); return; }
+  startupSweepRunning = true;
+  Promise.all([S.loadState(), S.hasOptionalPermissions(['tabs'])])
+    .then(function (results) {
+      var state = results[0];
+      var cfg = state.hibernate;
+      if (!state.startup || !cfg.enabled || !cfg.startupDiscard) {
+        return chrome.alarms.clear(S.STARTUP_ALARM);
+      }
+      var age = Date.now() - state.startup.at;
+      if (age >= S.STARTUP_WINDOW_MS) {
+        return S.clearStartupPending()
+          .then(function () { return chrome.alarms.clear(S.STARTUP_ALARM); });
+      }
+      /* Alarm backup (30s floor) in case this worker dies mid-window. */
+      chrome.alarms.create(S.STARTUP_ALARM, { periodInMinutes: 0.5 })
+        .catch(function () {});
+      if (!results[1]) {
+        /* Permission not granted: keep the window; the popup prompts to
+         * enable Tabs & RAM, and permissions.onAdded re-runs the sweep. */
+        scheduleStartupSweep(10000);
+        return null;
+      }
+      return S.runStartupDiscard().then(function (result) {
+        var ageNow = Date.now() - state.startup.at;
+        if (result && result.waiting) {
+          scheduleStartupSweep(Math.min(result.retryInMs || 1000, 2000));
+        } else if (ageNow < S.STARTUP_WINDOW_MS) {
+          scheduleStartupSweep(ageNow < 30000 ? 2000 : 10000);
+        }
+        return null;
+      });
+    })
+    .catch(function (err) {
+      S.recordError(null, 'Startup tab discard failed: ' + errorMessage(err));
+    })
+    .then(function () { startupSweepRunning = false; });
+}
+
+/* Begin (or join) the startup window and arm sweeps. Mark first, so tabs
+ * used during the grace period are recorded and protected. */
+function beginStartupWindow() {
+  return S.markStartupPending()
+    .then(function () { scheduleStartupSweep(0); });
+}
+
 chrome.runtime.onInstalled.addListener(function () {
   S.ensureDefaults()
     .then(reconcile)
+    .then(detectBrowserSessionStart)
     .catch(function (err) { S.recordError(null, errorMessage(err)); });
 });
 
 chrome.runtime.onStartup.addListener(function () {
-  /* Mark first, so tabs used during the grace minute are recorded and
-   * protected; then reconcile and arm the one-shot startup discard.
-   * A plain service-worker restart never runs this, so it can never
-   * re-discard tabs the user has since used. */
-  S.markStartupPending()
+  beginStartupWindow()
     .then(reconcile)
-    .then(scheduleStartupDiscard)
     .catch(function (err) { S.recordError(null, errorMessage(err)); });
 });
 
-/* One-shot, ~1 minute after launch: discard restored inactive tabs
- * (Vivaldi-style lazy load, after the fact) when hibernation +
- * startup-discard are on and the tabs permission is granted. The */
-function scheduleStartupDiscard() {
-  return Promise.all([S.loadState(), S.hasOptionalPermissions(['tabs'])])
-    .then(function (results) {
-      var cfg = results[0].hibernate;
-      if (!cfg.enabled || !cfg.startupDiscard || !results[1]) return null;
-      return chrome.alarms.create(S.STARTUP_ALARM, { delayInMinutes: 1 });
-    })
-    .catch(function () {});
+/* onStartup alone is not reliable detection: an unpacked extension loaded
+ * with --load-extension / CDP loadUnpacked, or a component extension,
+ * may never see it for a launch, and a missed event used to mean restored
+ * tabs stayed loaded for the full idle period. chrome.storage.session is
+ * cleared when the browser closes, so "no session marker" on a worker
+ * wake means this is the first Orbit wake of this browser session.
+ * Mid-session updates keep the marker, so they never trigger a sweep;
+ * and the sweep itself still requires hibernation + startup-discard on
+ * plus the tabs permission, with grace + used-tab protection. */
+function detectBrowserSessionStart() {
+  if (!chrome.storage.session) return beginStartupWindow();
+  return chrome.storage.session.get('orbitSessionSeen').then(function (got) {
+    if (got && got.orbitSessionSeen) {
+      /* Same browser session: only resume a window already in flight
+       * (worker was terminated mid-sweep). */
+      return S.loadState().then(function (state) {
+        if (state.startup &&
+            Date.now() - state.startup.at < S.STARTUP_WINDOW_MS) {
+          scheduleStartupSweep(0);
+        }
+        return null;
+      });
+    }
+    return chrome.storage.session.set({ orbitSessionSeen: Date.now() })
+      .then(beginStartupWindow);
+  }).catch(function () { return beginStartupWindow(); });
 }
 
 chrome.management.onEnabled.addListener(function (info) {
@@ -296,14 +372,20 @@ function syncHibernateAlarm() {
       var cfg = results[0].hibernate;
       var signature = [cfg.enabled, cfg.minutes, cfg.includePinned,
         cfg.aggressive, cfg.maxTabs, cfg.startupDiscard,
-        cfg.whitelist.join(','), results[1]].join(':');
+        cfg.startupGraceSeconds, cfg.whitelist.join(','),
+        results[1]].join(':');
       if (signature === hibernateSignature) return null;
       hibernateSignature = signature;
-      if (!cfg.enabled || !results[1]) {
+      if (!cfg.enabled) {
         return Promise.all([
           chrome.alarms.clear(S.HIBERNATE_ALARM),
           chrome.alarms.clear(S.STARTUP_ALARM)
         ]);
+      }
+      if (!results[1]) {
+        /* No tabs permission yet: keep any startup window/alarm so
+         * granting it during the window still sweeps (popup prompts). */
+        return chrome.alarms.clear(S.HIBERNATE_ALARM);
       }
       return chrome.alarms.create(S.HIBERNATE_ALARM, {
         periodInMinutes: hibernatePeriodMinutes(cfg),
@@ -349,11 +431,18 @@ function registerTabListeners() {
     if (tab && tab.active) {
       S.recordTabActive(tabId).catch(function () {});
     }
+    /* A restored tab finishing loading during the startup window is a
+     * retry point for a discard that failed while it was loading. */
+    if (changeInfo && changeInfo.status === 'complete') {
+      scheduleStartupSweep(500);
+    }
   });
   chrome.tabs.onCreated.addListener(function (tab) {
     if (tab && Number.isInteger(tab.id)) {
       /* Creation is not use (session restore creates every tab). */
       S.recordTabActive(tab.id, undefined, false).catch(function () {});
+      /* Late-created restored tab: sweep soon (grace still applies). */
+      scheduleStartupSweep(500);
     }
   });
   chrome.tabs.onRemoved.addListener(function (tabId) {
@@ -364,8 +453,10 @@ function registerTabListeners() {
 if (chrome.permissions && chrome.permissions.onAdded) {
   chrome.permissions.onAdded.addListener(function () {
     registerTabListeners();
+detectBrowserSessionStart().catch(function () {});
     hibernateSignature = null;
-    syncHibernateAlarm().then(seedTabActivity);
+    syncHibernateAlarm().then(seedTabActivity)
+      .then(function () { scheduleStartupSweep(0); });
   });
   chrome.permissions.onRemoved.addListener(function (removed) {
     var names = (removed && removed.permissions) || [];
@@ -391,10 +482,7 @@ registerTabListeners();
 
 chrome.alarms.onAlarm.addListener(function (alarm) {
   if (alarm && alarm.name === S.STARTUP_ALARM) {
-    S.runStartupDiscard().catch(function (err) {
-      S.recordError(null, 'Startup tab discard failed: ' +
-        errorMessage(err));
-    });
+    runStartupSweep();
     return;
   }
   if (alarm && alarm.name === S.HIBERNATE_ALARM) {

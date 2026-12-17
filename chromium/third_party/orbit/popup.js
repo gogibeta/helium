@@ -46,6 +46,8 @@
     hibernateAggressive: document.getElementById('hibernate-aggressive'),
     hibernateMaxTabs: document.getElementById('hibernate-max-tabs'),
     hibernateStartup: document.getElementById('hibernate-startup'),
+    hibernateStartupGrace: document.getElementById('hibernate-startup-grace'),
+    startupNote: document.getElementById('startup-note'),
     hibernateWhitelist: document.getElementById('hibernate-whitelist'),
     whitelistNote: document.getElementById('whitelist-note'),
     hibernateAll: document.getElementById('hibernate-all'),
@@ -921,6 +923,14 @@
     els.hibernatePinned.checked = cfg.includePinned;
     els.hibernateAggressive.checked = cfg.aggressive;
     els.hibernateStartup.checked = cfg.startupDiscard;
+    if (document.activeElement !== els.hibernateStartupGrace) {
+      els.hibernateStartupGrace.value = String(cfg.startupGraceSeconds);
+    }
+    if (els.startupNote && cfg.startupDiscard && !tabsGranted) {
+      els.startupNote.textContent =
+        'Startup hibernation is on but cannot run: Tabs & RAM ' +
+        'permission is not granted. Enable it above.';
+    }
     if (document.activeElement !== els.hibernateMaxTabs) {
       els.hibernateMaxTabs.value = String(cfg.maxTabs);
     }
@@ -1337,9 +1347,18 @@
     saveHibernateSettings(
       { startupDiscard: els.hibernateStartup.checked },
       els.hibernateStartup.checked
-        ? 'Restored tabs will hibernate about a minute after startup ' +
-          '(while automatic hibernation is on).'
+        ? 'Restored tabs will hibernate after the startup grace ' +
+          'period (while automatic hibernation is on).'
         : 'Startup hibernation off.');
+  });
+  els.hibernateStartupGrace.addEventListener('change', function () {
+    var seconds = S.clampStartupGraceSeconds(
+      els.hibernateStartupGrace.value);
+    els.hibernateStartupGrace.value = String(seconds);
+    saveHibernateSettings({ startupGraceSeconds: seconds },
+      'Startup grace set to ' + seconds + ' seconds' +
+      (orbitState.hibernate.aggressive && seconds > 5
+        ? ' (Aggressive caps it at 5).' : '.'));
   });
   els.hibernateWhitelist.addEventListener('change', function () {
     var list = S.sanitizeWhitelist(els.hibernateWhitelist.value);
