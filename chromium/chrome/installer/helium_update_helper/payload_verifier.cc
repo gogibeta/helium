@@ -30,7 +30,7 @@ bool SignerOrgMatches(PCCERT_CONTEXT cert) {
   return base::EqualsCaseInsensitiveASCII(org, HELIUM_AUTHENTICODE_ORG);
 }
 
-std::pair<bool, bool> VerifyAuthenticode(HANDLE file,
+[[maybe_unused]] std::pair<bool, bool> VerifyAuthenticode(HANDLE file,
                                          const std::wstring& path) {
   WINTRUST_FILE_INFO file_info = {sizeof(file_info)};
   file_info.pcwszFilePath = path.c_str();
@@ -108,17 +108,21 @@ bool VerifyPayload(HANDLE file,
   // Fork overlay: no Authenticode org configured (unsigned fork
   // builds) -> skip the Authenticode gate entirely and require a
   // valid EdDSA signature. Ed25519 verification stays strict.
-  if (HELIUM_AUTHENTICODE_ORG[0] == L'\0') {
+  // if constexpr: HELIUM_AUTHENTICODE_ORG is a string literal, so a
+  // plain if makes the Authenticode branch unreachable when the org
+  // is empty and -Werror,-Wunreachable-code kills the build
+  // (run 49979329682 build-3, payload_verifier.cc:115).
+  if constexpr (HELIUM_AUTHENTICODE_ORG[0] == L'\0') {
     return VerifyEdDSA(bytes, signature_b64);
+  } else {
+    auto [trusted, org_matches] = VerifyAuthenticode(file, path.value());
+
+    // Fork overlay: require BOTH a trusted Authenticode signature from
+    // the expected organization AND a valid EdDSA signature. Upstream
+    // accepted either one, letting any org-signed binary bypass the
+    // Ed25519 check entirely.
+    return trusted && org_matches && VerifyEdDSA(bytes, signature_b64);
   }
-
-  auto [trusted, org_matches] = VerifyAuthenticode(file, path.value());
-
-  // Fork overlay: require BOTH a trusted Authenticode signature from
-  // the expected organization AND a valid EdDSA signature. Upstream
-  // accepted either one, letting any org-signed binary bypass the
-  // Ed25519 check entirely.
-  return trusted && org_matches && VerifyEdDSA(bytes, signature_b64);
 }
 
 }  // namespace helium_updater

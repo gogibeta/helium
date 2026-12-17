@@ -142,6 +142,10 @@ VERIFIER_STRICT_TAIL = """\
   // Ed25519 check entirely.
   return trusted && org_matches && VerifyEdDSA(bytes, signature_b64);
 """
+# Broken form shipped before run 49979329682: plain `if` on a string
+# literal makes the Authenticode branch unreachable when the org is
+# empty -> clang -Werror,-Wunreachable-code at VerifyAuthenticode.
+# Kept only so tier1_verifier can recognise and upgrade such trees.
 VERIFIER_ORG_EMPTY_GATE = """\
   // Fork overlay: no Authenticode org configured (unsigned fork
   // builds) -> skip the Authenticode gate entirely and require a
@@ -151,6 +155,35 @@ VERIFIER_ORG_EMPTY_GATE = """\
   }
 
 """
+# if constexpr discards the dead branch at compile time, so both the
+# empty-org (unsigned fork) and org-configured builds are warning-free.
+VERIFIER_NEW_BODY = """\
+  // Fork overlay: no Authenticode org configured (unsigned fork
+  // builds) -> skip the Authenticode gate entirely and require a
+  // valid EdDSA signature. Ed25519 verification stays strict.
+  // if constexpr: HELIUM_AUTHENTICODE_ORG is a string literal, so a
+  // plain if makes the Authenticode branch unreachable when the org
+  // is empty and -Werror,-Wunreachable-code kills the build
+  // (run 49979329682 build-3, payload_verifier.cc:115).
+  if constexpr (HELIUM_AUTHENTICODE_ORG[0] == L'\\0') {
+    return VerifyEdDSA(bytes, signature_b64);
+  } else {
+    auto [trusted, org_matches] = VerifyAuthenticode(file, path.value());
+
+    // Fork overlay: require BOTH a trusted Authenticode signature from
+    // the expected organization AND a valid EdDSA signature. Upstream
+    // accepted either one, letting any org-signed binary bypass the
+    // Ed25519 check entirely.
+    return trusted && org_matches && VerifyEdDSA(bytes, signature_b64);
+  }
+"""
+# With an empty org, if constexpr discards the only VerifyAuthenticode
+# call site; [[maybe_unused]] keeps -Wunused-function quiet. Harmless
+# when an org is configured and the function is used.
+VERIFIER_AUTHENTICODE_DECL = "std::pair<bool, bool> VerifyAuthenticode(HANDLE file,"
+VERIFIER_AUTHENTICODE_DECL_MAYBE_UNUSED = (
+    "[[maybe_unused]] std::pair<bool, bool> "
+    "VerifyAuthenticode(HANDLE file,")
 
 
 def fail(msg: str) -> None:
@@ -242,25 +275,49 @@ def tier1_verifier(root: pathlib.Path) -> None:
     if not verifier.is_file():
         fail(f"missing {verifier}")
     text = verifier.read_text(encoding="utf-8")
+    changed = False
+    if VERIFIER_AUTHENTICODE_DECL_MAYBE_UNUSED not in text:
+        if VERIFIER_AUTHENTICODE_DECL not in text:
+            fail("VerifyAuthenticode declaration not found; "
+                 "upstream changed it")
+        text = text.replace(VERIFIER_AUTHENTICODE_DECL,
+                            VERIFIER_AUTHENTICODE_DECL_MAYBE_UNUSED, 1)
+        changed = True
     has_gate = "HELIUM_AUTHENTICODE_ORG[0]" in text
     has_strict = "trusted && org_matches && VerifyEdDSA" in text
-    if has_gate and has_strict:
-        print("apply_fork_overlay: payload verifier already patched "
-              "(Ed25519-strict, AND logic)")
+    has_constexpr = "if constexpr (HELIUM_AUTHENTICODE_ORG[0]" in text
+    if has_constexpr and has_strict:
+        if changed:
+            verifier.write_text(text, encoding="utf-8")
+            print("apply_fork_overlay: payload verifier "
+                  "[[maybe_unused]] added to VerifyAuthenticode")
+        else:
+            print("apply_fork_overlay: payload verifier already patched "
+                  "(if constexpr gate, Ed25519-strict, AND logic)")
         return
-    if has_gate and VERIFIER_TIER1_OLD_TAIL in text:
-        # Upgrade a tree patched by the previous Tier-1-only overlay:
-        # keep the org-empty gate, close the OR bypass below it.
+    if has_gate and (VERIFIER_ORG_EMPTY_GATE + VERIFIER_STRICT_TAIL) in text:
+        # Upgrade the broken plain-if form (unreachable-code error
+        # when the org is empty) to the if constexpr form.
         verifier.write_text(
-            text.replace(VERIFIER_TIER1_OLD_TAIL, VERIFIER_STRICT_TAIL, 1),
+            text.replace(VERIFIER_ORG_EMPTY_GATE + VERIFIER_STRICT_TAIL,
+                         VERIFIER_NEW_BODY, 1),
             encoding="utf-8")
         print("apply_fork_overlay: payload verifier upgraded "
-              "(OR bypass closed: trusted && org && Ed25519)")
+              "(plain-if gate -> if constexpr, AND logic kept)")
+        return
+    if has_gate and (VERIFIER_ORG_EMPTY_GATE + VERIFIER_TIER1_OLD_TAIL) in text:
+        # Upgrade a tree patched by the previous Tier-1-only overlay:
+        # close the OR bypass and use the if constexpr gate.
+        verifier.write_text(
+            text.replace(VERIFIER_ORG_EMPTY_GATE + VERIFIER_TIER1_OLD_TAIL,
+                         VERIFIER_NEW_BODY, 1),
+            encoding="utf-8")
+        print("apply_fork_overlay: payload verifier upgraded "
+              "(OR bypass closed, if constexpr gate)")
         return
     if not has_gate and VERIFIER_UPSTREAM_BODY in text:
         verifier.write_text(
-            text.replace(VERIFIER_UPSTREAM_BODY,
-                         VERIFIER_ORG_EMPTY_GATE + VERIFIER_STRICT_TAIL, 1),
+            text.replace(VERIFIER_UPSTREAM_BODY, VERIFIER_NEW_BODY, 1),
             encoding="utf-8")
         print("apply_fork_overlay: payload verifier patched "
               "(Ed25519-strict when no Authenticode org; "
