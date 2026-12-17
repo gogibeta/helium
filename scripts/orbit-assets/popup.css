@@ -110,16 +110,16 @@ box-shadow: var(--shadow);
 #search::placeholder { color: var(--muted); }
 .chips {
 display: flex;
-flex-wrap: nowrap;
-overflow-x: auto;
-scrollbar-width: none;
+flex-wrap: wrap;
 gap: 5px;
 margin-top: 8px;
 padding-bottom: 2px;
 }
 .chip {
 flex: none;
-padding: 3px 10px;
+height: 26px;
+padding: 0 10px;
+transition: background .15s,color .15s,border-color .15s,transform .1s;
 border: 1px solid var(--border);
 border-radius: 999px;
 background: var(--surface);
@@ -138,7 +138,9 @@ color: var(--on-accent);
 .bulk-row { display: flex; gap: 8px; margin-top: 8px; }
 .bulk-btn {
 flex: 1;
-padding: 8px 10px;
+height: 36px;
+padding: 0 10px;
+transition: transform .1s,opacity .15s,border-color .15s;
 border-radius: 10px;
 border: 1px solid var(--border);
 background: var(--surface);
@@ -356,3 +358,19 @@ color: var(--muted);
 @media (prefers-reduced-motion: reduce) {
 .chip, .bulk-btn, .switch, .switch .knob { transition: none; }
 }
+
+.chip:active,.bulk-btn:active:not(:disabled),.extend-btn:active,.banner-btn:active{transform:scale(.98)}
+.bulk-btn:hover:not(:disabled){border-color:var(--accent)}
+.ext-row{transition:border-color .15s,box-shadow .15s}
+.ext-row:hover{border-color:var(--accent)}
+.ext-name{flex:1;min-width:0}
+.ext-version{max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ext-controls select{height:28px;min-width:118px}
+#search{height:36px}
+main::-webkit-scrollbar{width:8px}
+main::-webkit-scrollbar-thumb{background:var(--border);border-radius:99px}
+main::-webkit-scrollbar-track{background:transparent}
+.app-footer{border-top:1px solid var(--border)}
+.empty-state{background:var(--surface);border:1px dashed var(--border);border-radius:13px;margin-bottom:8px}
+.switch:hover:not(:disabled){filter:brightness(1.08)}
+@media(prefers-reduced-motion:reduce){.chip,.bulk-btn,.ext-row{transition:none}}
