@@ -2,12 +2,21 @@
 
 **Every extension. One switch.**
 
-Version 1.0.3 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` only
+Version 1.1.0 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` (plus optional `tabs` + `system.memory`, only if you enable Tabs & RAM)
 
 Orbit lists **every** extension in the profile — wallets, password
 managers, blockers, everything — and lets you start and stop each one from
 a single popup. Heavy extensions run only when you want them to and sit at
 **0 MB RAM** the rest of the time.
+
+Since 1.1.0 it also has a **Tabs & RAM** view: hibernate inactive tabs
+(automatically after an idle time you choose, or manually), see live
+system RAM, free RAM in one click, and get a **Recommended to free**
+list — duplicates, heavy idle sites, long-idle tabs, and long-running
+On-Demand extensions, each with its reason — to free one by one, only
+the recommended set, or everything. That view needs two extra
+permissions, which Orbit only asks for when you turn it on (details
+below); extension control works without them, exactly as before.
 
 Orbit ships in two forms:
 
@@ -119,6 +128,190 @@ Set with the dropdown on each row. Stored locally in the profile.
 
 ---
 
+### Tabs & RAM view (1.1.0)
+
+Switch with the **Extensions | Tabs & RAM** control at the top.
+
+**Enabling it.** The first time, the view explains itself and shows an
+**Enable Tabs & RAM** button. Pressing it makes the browser ask for two
+optional permissions:
+
+- `tabs` — list this profile's tabs (titles/URLs, read **locally on this
+  device**) and hibernate them. The browser's own prompt may describe
+  this as reading browsing history; Orbit uses it only to list/hibernate
+  tabs, to remember when each tab was last active, and to spot useless
+  tabs for the recommendations below (duplicates need URL comparison,
+  heavy-site detection needs the domain). Titles/URLs are compared in
+  memory in the popup/worker only — never stored, never sent.
+- `system.memory` — read total/available system RAM for the dashboard
+  and the Free RAM before/after figures.
+
+Zero network still applies: nothing is sent anywhere, ever. If you
+decline, extension control keeps working and this view stays off. You
+can revoke the permissions any time in the browser's extension settings
+(Orbit's details page); revoking `tabs` also switches automatic
+hibernation off, so re-granting later never silently resumes discarding
+tabs.
+
+**Dashboard.** System RAM used/total with a flat bar, tab counts
+(total / active / hibernated), extension counts (running / stopped), a
+Refresh button, and auto-refresh every 5 seconds **only while the popup
+is open** on this view. Per-profile and per-tab RAM are **not exposed by
+the browser API** to normal extensions, so Orbit says exactly that
+instead of inventing a per-tab MB number. (If a browser happens to
+expose the dev-channel `chrome.processes` API at runtime, Orbit shows
+its whole-browser process total, labelled as such — never per-profile.)
+
+**Tab list.** Every tab in this profile: title, domain, state
+(Active / Inactive / Hibernated, plus Pinned / Playing audio), minutes
+since last active, and a **Hibernate** button. Hibernating uses the
+browser's own tab discard: the tab stays in the strip and reloads when
+clicked. Tabs whose favicon is only available as a remote URL show a
+letter tile instead — fetching remote favicons would break zero-network.
+
+**Automatic hibernation.** Toggle it on, set the idle time (default
+**60 minutes**, adjustable **1–1440**), and optionally include pinned
+tabs (excluded by default). A periodic alarm (every
+min(idle time, 5) minutes (every minute in Aggressive mode); no polling, the worker idle-terminates
+between checks) discards tabs idle past your limit. **Never**
+hibernated: the active tab, tabs playing audio, pinned tabs (unless you
+opt in), whitelisted sites (below), internal/extension pages, tabs the
+browser protects, and any tab used in the last minute. Orbit tracks
+last-active times from tab activation events, stored locally per
+profile; tabs already open when you enable it get a full idle period
+first (or their browser-reported last-accessed time), never an instant
+discard.
+
+**Aggressive mode (optional preset).** Turning it on sets the idle time
+to **15 minutes** (still editable afterwards), hibernates heavy-site
+and duplicate tabs after only **5 minutes** idle, and enforces a
+**tab limit** (default **20**, adjustable **5–500**): while more live
+tabs than the limit are open, the oldest eligible inactive tabs are
+hibernated first. All protections above still apply. A hibernated
+(discarded) tab's renderer is unloaded by the browser, so it uses
+~no RAM and no CPU until you click it, when the browser reloads it.
+Orbit never wakes a hibernated tab itself (no reload/activation calls,
+no remote favicon fetch).
+
+**Startup hibernation (default on, gated).** About a minute after the
+browser starts, restored inactive tabs are hibernated — like Vivaldi's
+Lazy Load Restored Tabs, applied after restore — except the active,
+pinned (unless included), audible, whitelisted, internal, and
+browser-protected tabs, and any tab you already clicked during that
+first minute. It only ever runs while automatic hibernation is on and
+the `tabs` permission is granted; turn it off in the same card if you
+prefer restored tabs to load. A service-worker restart never triggers
+it, so tabs you are using are never re-hibernated by it.
+
+**Never-hibernate whitelist.** Enter domains (comma/newline separated,
+e.g. `example.com, mail.example.org`); subdomains are included.
+Whitelisted sites are never hibernated — not automatically, not at
+startup, not by Aggressive, Recommended, Free RAM, or the per-tab
+button. Input is sanitized (scheme/path/port/`www.` stripped, invalid
+entries dropped, max 100 domains) and stored locally.
+
+**Why native discard (research summary).** Chromium/Helium Memory
+Saver, Vivaldi hibernation/lazy-load, and OSS Auto Tab Discard all use
+the browser's native tab discard: renderer unloaded, tab stays in the
+strip at ~zero RAM, reload on click, tabs survive extension removal.
+Edge Sleeping Tabs *freezes* instead (timers paused, partial saving,
+instant resume) — gentler, but browser-internal, no extension API.
+Placeholder-page suspenders (Great/Marvellous Suspender style) rewrite
+the tab URL to an extension page: broad page access, placeholder still
+costs a renderer, suspended tabs can be lost if the extension is
+removed/compromised (original Great Suspender was pulled as malware).
+OneTab closes tabs into a stored list, losing strip presence/history.
+Orbit = native discard + smart policy (recommendations, Aggressive,
+startup, whitelist): most RAM freed, least risk. Sources:
+developer.chrome.com/docs/extensions/reference/api/tabs,
+support.microsoft.com (Edge Sleeping Tabs),
+help.vivaldi.com/desktop/tabs/memory-saver, tooltivity.com (Auto Tab
+Discard / Marvellous Suspender / OneTab reviews).
+
+**Form-input limit (honest).** Orbit cannot see unsaved form input —
+that would need content scripts / host permissions it deliberately does
+not request. A tab with a half-typed form **can** be hibernated once it
+passes your idle time. Pin such tabs, whitelist the site, or use a
+longer idle time.
+
+**Free RAM (all).** Hibernates every inactive tab (active /
+audible / pinned-unless-included protected) **and** stops every running
+On-Demand extension (Always-Run and locked extensions untouched, Normal
+extensions left alone), then reports how many tabs/extensions it acted
+on and system available RAM before → after. The work runs in the
+background worker, so closing the popup does not abandon it. Without
+the optional permissions, Free RAM still stops On-Demand extensions and
+says tabs were skipped.
+
+**Recommended to free (smart list).** Above the hibernation settings,
+Orbit lists the items that look useless right now, each with its reason,
+ranked worst-first. You choose how much to act on: **Hibernate/Stop**
+one item, **Free recommended (N)** for only that set (two-step confirm
+showing the count first), or **Free RAM (all)** / **Hibernate all
+inactive** for everything. The worker re-computes the list from live
+state at execution time — a stale popup list can never act on the wrong
+thing — and reports counts plus available RAM before → after.
+
+| Rule | Recommended when | Reason shown |
+| --- | --- | --- |
+| Duplicate tab | Same page open more than once (URL compared ignoring `www`, fragment, tracking parameters, trailing slash). The most recently used copy is kept; older copies are listed. | Duplicate of a more recently used tab |
+| Heavy site idle | Inactive, not audible, idle 15+ minutes on a known heavy site: YouTube, Discord, Twitch, X/Twitter, Facebook, Gmail, Reddit, Instagram, TikTok, Netflix, Notion, Figma. | Heavy site (…) idle X |
+| Long idle | Tab idle past your hibernation limit (default 60 min). | Idle X (your limit Y min) |
+| Many tabs, one site | More than 5 live tabs on one domain; the oldest inactive ones beyond the newest 5 are listed. | N tabs on domain — beyond the newest 5 |
+| On-Demand running long | Running past your idle limit. Start time is observed when the extension starts; a pending auto-stop deadline also implies an approximate start. | On-Demand, running X (past your limit) |
+| Wallet-like | Name matches a small wallet list (MetaMask, Rabby, Phantom, Coinbase/Trust/OKX/Bitget Wallet, Backpack, Keplr, Xverse, UniSat, or “wallet”) and it is On-Demand, running 15+ minutes or with unknown start. | Wallet-like On-Demand extension running … |
+| On-Demand, start unknown | On-Demand and running, but it was already running before Orbit could observe its start, so no start time is invented. | On-Demand and running; start time unknown … |
+
+**Never recommended:** the active tab, audible tabs, pinned tabs
+(unless you included them), whitelisted sites, already-hibernated
+tabs, internal pages,
+browser-protected tabs, anything used in the last minute, and
+Always-Run, Normal, locked/component extensions. Only On-Demand
+extensions are ever recommended to stop. An item matching several
+rules appears once with all its reasons and ranks higher
+(duplicate + heavy + long-idle first).
+
+**Saving estimate (honest).** The list shows an estimate labelled as
+such. The stable browser API exposes no per-tab/per-extension RAM, so
+normally the estimate is **by count, not MB** — no figure is invented.
+If the browser happens to expose the dev-channel `chrome.processes`
+API, Orbit sums measured process memory only where a process belongs
+to exactly one recommended item (shared renderer processes are left
+unattributed rather than overstated) and labels it measured. For exact
+per-tab MB, use the browser's own Task Manager: **Shift+Esc**, then
+sort by **Memory footprint** (works in Helium/Brave/Chromium) — that
+is the inspiration for this list, minus the manual hunting.
+
+**Brave / session-restore note (measured, Brave 1.101.66 /
+Chromium 159, 8 GB Linux box, Dec 2026).** One heavy profile alone
+(24–25 tabs, 5–6 wallets + Grammarly/Honey/Dark Reader, all tabs
+activated) measured **6.0–6.3 GB PSS**; the extensions cost about
+**2,716 MB per profile** versus Orbit-only (mostly content-script
+inflation inside tab renderers), and extension service workers load
+immediately on restore, unused, at roughly **0.35–1.05 GB per
+profile** before any tab is touched — which is why On-Demand
+stopping matters more than any browser debloat policy (measured
+**~0 RAM saving** from Brave debloat policies; see the fork's Brave
+debloat guide). Session restore is lazy under memory pressure, but
+once RAM is free Brave progressively loads every restored tab in the
+background whether used or not, so restored tabs do not stay
+unloaded on their own. Hibernated (discarded) tabs are restored as
+placeholders and reload only on click. In live Orbit 1.1.0 testing:
+manual hibernation of one heavy tab dropped profile PSS by about
+**538 MB** in that session (other tabs were also settling, so treat
+it as session-level, not per-tab), **Free RAM (all)** — 4 tabs
+hibernated + 2 On-Demand wallets stopped — dropped profile PSS
+**2,647 → 1,579 MB** with system available RAM **4.9 → 6.0 GB**, and
+1-minute auto-hibernation discarded 16 of 28 tabs while pinned and
+whitelisted tabs stayed loaded. Startup hibernation exists to counter
+the progressive restore load described above; its exact saving
+depends on how many restored tabs the browser had already loaded in
+the first minute. Windows absolute numbers will differ; the shape
+(extension cost dominates, discard frees real RAM, debloat policies
+do not) is what transfers.
+
+---
+
 ## RAM and disk: what Orbit does and does not fix
 
 - **RAM: yes.** A stopped extension has no background process and injects
@@ -144,18 +337,39 @@ Set with the dropdown on each row. Stored locally in the profile.
 
 Orbit is built to be auditable at a glance:
 
-- Permissions are exactly **`management`** (list/start/stop extensions),
-  **`alarms`** (auto-stop timers), and **`storage`** (your modes/timers,
-  stored locally). No host permissions, no optional permissions, no
-  content scripts, no tab/scripting access.
+- Base permissions are exactly **`management`** (list/start/stop
+  extensions), **`alarms`** (auto-stop + hibernation timers), and
+  **`storage`** (your modes/timers/hibernation settings and tab
+  last-active times, stored locally). No host permissions, no content
+  scripts, no scripting access.
+- **Optional permissions (1.1.0): exactly `tabs` + `system.memory`**,
+  declared as `optional_permissions` and requested via
+  `chrome.permissions.request` only when you press **Enable Tabs & RAM**
+  (or turn hibernation on). They are never requested at install or
+  startup. Declining or revoking them leaves extension control fully
+  working. Tab titles/URLs are read locally to render the list and are
+  never stored (only last-active timestamps per tab id) or sent
+  anywhere.
+- **Component-form note:** in the fork's built-in (component) form,
+  optional-permission prompts may behave differently from a normal
+  install (component extensions are not user-managed, so the browser
+  may refuse or silently deny the request). If that happens, Tabs & RAM
+  simply stays in its explained off state and extension control is
+  unaffected; a future fork build could grant these two permissions to
+  the component copy directly (like its identity key) if live testing
+  shows the prompt does not work there.
 - **Zero network.** Content Security Policy:
   `default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' chrome: data:; object-src 'none'`
   (`chrome:` exists only so other extensions' icons can be displayed.)
   No fetch/XHR/WebSocket, no external URLs, no libraries, no build step,
   no dynamic code execution, no analytics. Everything stays on the device.
-- Extension names/descriptions are untrusted text and are rendered with
-  `textContent` only — never as markup — so a malicious extension name
-  cannot inject HTML into Orbit.
+- Extension names/descriptions and tab titles/URLs are untrusted text
+  and are rendered with `textContent` only — never as markup — so a
+  malicious extension name or page title cannot inject HTML into Orbit.
+  Tag-like text is stripped from displayed names/titles. Icon URLs are
+  allow-listed to locally-held schemes (`chrome-extension:`,
+  `chrome://extension-icon/`, `data:image/`, `chrome:` favicons);
+  remote favicons are never fetched.
 - The manifest has no `key` field; in the fork build, component-extension
   wiring assigns Orbit's identity. Loaded unpacked, the browser assigns a
   local ID from the folder path.
@@ -173,8 +387,26 @@ Orbit is built to be auditable at a glance:
   browser marks non-disableable. They are shown as Always On with the
   reason, not hidden.
 - Orbit does not list itself, themes, or apps — extensions only.
-- No in-use detection (see the timer caveat above). Orbit only knows
-  on/off, by design.
+- No in-use detection for extension timers (see the timer caveat
+  above). Orbit only knows on/off, by design.
+- Tab hibernation cannot see unsaved form input (no content scripts /
+  host permissions). Pinned/audible/active/recently-used protections
+  plus your idle time are the mitigation; pin tabs with work in them.
+- Per-profile / per-tab RAM is not exposed by the browser API. Orbit
+  shows system RAM and counts, and says so plainly; it never invents a
+  per-tab MB figure. Recommendations are therefore rule-based
+  (duplicate/heavy/idle/running-long), not measured per-tab MB; use
+  Shift+Esc (Task Manager, sort by Memory footprint) for exact figures.
+- Recommendation limits: Orbit cannot see activity inside a tab or
+  extension, so a heavy tab you are reading in the background or a
+  wallet mid-signing can be recommended once past its idle threshold —
+  it is a list you confirm, never an automatic action. Extension
+  start times are only known for starts Orbit observed (or implied by
+  an auto-stop deadline); older running extensions say “start time
+  unknown” instead of guessing.
+- Hibernation is per profile (the `tabs` permission sees only this
+  profile's tabs) and settings/last-active times are stored per
+  profile, like modes/timers.
 - Auto-stop uses `chrome.alarms`; timing follows the browser's alarm
   scheduling and can land slightly after the deadline if the browser is
   busy or was closed. Overdue timers are reconciled at next browser start:
@@ -199,6 +431,9 @@ Orbit is built to be auditable at a glance:
 | Always-Run extension found stopped | Banner → **Start it**. If it keeps stopping, check whether something else (policy, another manager extension) is disabling it. |
 | Counts/list look stale | Close and reopen the popup; it also live-reloads on extension changes. |
 | Orbit row missing from its own list | By design — Orbit never lists itself. |
+| Tabs & RAM says permission needed | Press **Enable Tabs & RAM** and accept the browser prompt. If you declined before, press it again. In the fork's built-in form the prompt may not appear (see component-form note) — extension control still works. |
+| A tab was hibernated with a half-typed form | Orbit cannot see form input (no page access). Pin such tabs or raise the idle time. The tab reloads on click; unsaved input may be lost. |
+| No per-tab RAM numbers | By design — the browser API does not expose them. System RAM + counts are shown instead. |
 | uBlock/content blocker has no working switch | By design — component extensions are Always On. |
 
 ---
@@ -207,26 +442,66 @@ Orbit is built to be auditable at a glance:
 
 | File | Purpose |
 | --- | --- |
-| `manifest.json` | MV3 manifest: popup, service worker, icons, CSP, the three permissions. |
-| `popup.html` / `popup.css` / `popup.js` | ~400px popup UI, dark/light via `prefers-color-scheme`, keyboard-focus preserving, reduced-motion aware. |
-| `background.js` | Service worker: arms/fires auto-stop alarms (re-checking mode + deadline), reconciles on install/startup, runs bulk Start/Stop All, cleans state on stop/uninstall. |
-| `shared.js` | Storage schema and mode/timer helpers shared by popup and worker; sanitizes stored state; serializes read-modify-write. |
+| `manifest.json` | MV3 manifest: popup, service worker, icons, CSP, three base permissions + two optional (`tabs`, `system.memory`). |
+| `popup.html` / `popup.css` / `popup.js` | ~400px popup UI (Extensions + Tabs & RAM views), dark/light via `prefers-color-scheme`, flat/no gradients, keyboard-focus preserving, reduced-motion aware. |
+| `background.js` | Service worker: arms/fires auto-stop alarms (re-checking mode + deadline), reconciles on install/startup, runs bulk Start/Stop All, tracks tab activity + hibernation alarm, runs manual hibernate/Free RAM, cleans state on stop/uninstall. |
+| `shared.js` | Storage schema, mode/timer + hibernation eligibility/settings, optional-permission and RAM helpers shared by popup and worker; sanitizes stored state; serializes read-modify-write. |
 | `icons/icon{16,32,48,128}.png` | Locally generated orbit icons. |
 | `README.md` | This file. |
 
 ## Size, RAM, and security (measured)
 
-- **Small:** the whole extension ZIP is under 30 KB. Icons are
+- **Small:** the whole extension ZIP is about 57 KB (1.1.0 with
+  Aggressive/startup/whitelist; 1.0.3 was 28,885 bytes — the growth
+  is the Tabs & RAM + recommendations + aggressive code and this
+  README, which alone is ~13 KB of the ZIP compressed). Comments are
+  trimmed, there is no dead CSS, icons are palette PNGs, and there
+  are zero dependencies; getting under ~40 KB would require deleting
+  this README or minifying the code into unreadability, both of
+  which would hurt auditability more than the bytes are worth.
+  Icons are
   palette-optimized PNGs at exactly 16/32/48/128 px; there are no
   frameworks, fonts, images, or dependencies — plain HTML/CSS/JS.
+- **Language: vanilla JS, deliberately (WASM measured and rejected).**
+  Browser extensions run JS; Orbit's work is DOM + `chrome.*` APIs +
+  small string/list logic over tens of tabs, with no heavy compute.
+  Rust/Zig-to-WASM was benchmarked (Orbit-like scoring kernel, Node):
+  WASM was ~4.5× faster on the pure numeric kernel but the absolute
+  saving was ~8 µs per 100-tab run, while one cold
+  compile+instantiate cost 0.18–0.23 ms — and the MV3 worker
+  idle-terminates / the popup is recreated per open, so that cold cost
+  is paid constantly. WASM also cannot touch DOM/`chrome.*` (JS glue
+  and string marshalling stay), adds ≥64 KiB linear memory plus module
+  and glue to the ZIP, ships as an unauditable binary blob, and would
+  force weakening the CSP with `'wasm-unsafe-eval'`. Lean JS + alarms
+  + idle-terminating worker + capped/fragment list rendering is the
+  fastest, lowest-RAM, smallest option for this workload. The lint
+  forbids `WebAssembly`/`wasm-unsafe-eval` so this stays decided.
+  Frameworks/tooling were measured the same way (same 100-row list
+  app, minified+gzip): vanilla 258 B, Preact 4.8 KB, Lit 5.9 KB,
+  Solid 7.7 KB, Alpine 20.0 KB, Vue 22.5 KB, Svelte 24.6 KB,
+  React 69.0 KB — every framework adds runtime parse/heap on each
+  popup open and none rendered faster than vanilla fragment
+  rendering; htmx needs a server (Orbit: zero network); TypeScript
+  output is size/RAM-neutral but adds a build step; WXT/Plasmo/CRXJS
+  change only developer workflow, not runtime, and would replace
+  auditable source with bundled output in the fork. No framework, no
+  bundler, no build step.
 - **Low RAM:** the background service worker is event-driven only
-  (management/alarm/message events) and idle-terminates like any MV3
-  worker; there are no polling timers in the background. The popup's
-  1-second countdown interval runs only while a countdown is actually
-  visible, icons lazy-load, and the list renders in one fragment.
-  Stopped extensions use 0 MB because the browser fully unloads them.
-- **Security:** permissions are exactly `management`, `alarms`, `storage`.
-  No host permissions, no content scripts, no tab/page access. CSP is
+  (management/alarm/message events, plus tab-activation events when the
+  optional permission is granted) and idle-terminates like any MV3
+  worker; there are no polling timers in the background — hibernation
+  checks ride a periodic alarm. The popup's 1-second countdown interval
+  runs only while a countdown is visible, the dashboard's 5-second
+  refresh only while the popup is open on that view, icons lazy-load, lists render in one fragment, the tab list is
+  render-capped at 50 rows (Show more), and rows use
+  `content-visibility` so long lists scroll smoothly. Stopped extensions use 0 MB
+  because the browser fully unloads them; hibernated tabs release their
+  page memory until clicked.
+- **Security:** base permissions are exactly `management`, `alarms`,
+  `storage`; optional permissions are exactly `tabs`, `system.memory`,
+  requested only on user action. No host permissions, no content
+  scripts, no page access. CSP is
   `connect-src 'none'` with `default-src 'self'`; there is no
   fetch/XHR/WebSocket/eval/`innerHTML` anywhere, extension names render
   via `textContent`, icon URLs are allow-listed to
@@ -236,6 +511,53 @@ Orbit is built to be auditable at a glance:
   enforces this contract on every build.
 
 ## Changelog
+
+### 1.1.0 — tab hibernation + live Tabs & RAM dashboard
+
+- New **Tabs & RAM** view (segmented Extensions | Tabs & RAM, same flat
+  design, dark/light, fits the 600px popup): system RAM with flat bar,
+  tab/extension counts, per-tab list (title, domain, state, idle time,
+  Hibernate button), Refresh + 5s auto-refresh while the popup is open.
+- **Tab hibernation**: automatic discard of tabs idle past a
+  user-set time (default 60m, 1–1440m), on/off toggle, pinned excluded
+  by default (opt-in to include), active/audible/internal/recently-used
+  always protected, manual Hibernate per tab and Hibernate-all-inactive.
+  Last-active tracking via tab events + local storage, periodic alarm
+  check, no polling.
+- **Free RAM (all)** one-click: hibernate all inactive tabs + stop
+  On-Demand extensions (Always-Run respected), with before/after
+  available RAM and counts. Runs in the background worker.
+- **Recommended to free**: smart ranked list (duplicate tabs keeping
+  the newest copy, heavy sites idle 15m+, tabs idle past your limit,
+  beyond-newest-5 per domain, On-Demand extensions running past your
+  limit, wallet-like On-Demand at 15m+/unknown start, On-Demand with
+  unknown start) with a plain reason per item, per-item Hibernate/Stop,
+  **Free recommended (N)** with two-step in-UI confirm, honest
+  count-based estimate (measured process MB only where
+  `chrome.processes` attribution is exact), and worker-side
+  re-validation at execution. Never recommends active/audible/pinned
+  (unless included)/discarded/internal tabs or Always-Run/Normal/
+  locked extensions.
+- **Optional permissions**: `tabs` + `system.memory` are
+  `optional_permissions`, requested only when the user enables the
+  feature, with plain-language explanation in the UI. Denied/revoked =
+  graceful degraded mode; extension control unchanged. Base permissions
+  unchanged (`management`, `alarms`, `storage`); zero network and CSP
+  unchanged; no content scripts.
+- Honest limits stated in UI/README: no per-profile/per-tab RAM API
+  (never faked), no unsaved-form detection.
+- **Aggressive hibernation**: optional preset (15m idle, heavy/duplicate
+  tabs at 5m, live-tab limit default 20 discarding oldest first),
+  startup hibernation of restored inactive tabs ~1 minute after launch
+  (default on, only while hibernation is enabled; tabs clicked in the
+  grace minute are kept), and a never-hibernate domain whitelist
+  (subdomains included, sanitized, max 100). Native discard only —
+  hibernated tabs use ~no RAM until clicked; Orbit never wakes them.
+  Tab list renders capped (50 rows, Show more) with
+  `content-visibility` for smooth scrolling with hundreds of tabs.
+- Lint contract updated to allow exactly those two optional permissions
+  and forbid gradients; mocked-chrome unit tests cover eligibility,
+  sanitization, alarm/message handling, Free RAM, and denial paths.
 
 ### 1.0.3 — flat redesign, icon fix, heavy-extension RAM test
 

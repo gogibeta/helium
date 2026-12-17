@@ -1,17 +1,8 @@
 'use strict';
 
-/*
- * Helium Orbit — popup.
- *
+/* Helium Orbit — popup.
  * Lists every extension (chrome.management.getAll, type "extension", Orbit
- * itself excluded), including locked ones that cannot be turned off, and
- * offers Start/Stop per extension plus Start All / Stop All. Modes
- * (Normal / Always Run / On-Demand with an optional auto-stop timer) live in
- * chrome.storage.local via shared.js; the background worker owns the alarms.
- *
- * Extension names and descriptions are untrusted text, so the list is built
- * with DOM APIs and textContent only.
- */
+ * itself excluded), including locked ones that cannot be turned off, and */
 
 (function () {
   var S = window.OrbitShared;
@@ -32,7 +23,44 @@
     empty: document.getElementById('empty-state'),
     emptyTitle: document.getElementById('empty-title'),
     emptyBody: document.getElementById('empty-body'),
-    emptyClear: document.getElementById('empty-clear')
+    emptyClear: document.getElementById('empty-clear'),
+    viewExtensionsBtn: document.getElementById('view-extensions-btn'),
+    viewTabsBtn: document.getElementById('view-tabs-btn'),
+    viewExtensions: document.getElementById('view-extensions'),
+    viewTabs: document.getElementById('view-tabs'),
+    footerText: document.getElementById('footer-text'),
+    tabsDenied: document.getElementById('tabs-denied'),
+    tabsMain: document.getElementById('tabs-main'),
+    enableTabs: document.getElementById('enable-tabs'),
+    freeRamDenied: document.getElementById('free-ram-denied'),
+    dashRefresh: document.getElementById('dash-refresh'),
+    ramLine: document.getElementById('ram-line'),
+    ramBarWrap: document.getElementById('ram-bar-wrap'),
+    ramBarFill: document.getElementById('ram-bar-fill'),
+    profileRamLine: document.getElementById('profile-ram-line'),
+    dashCounts: document.getElementById('dash-counts'),
+    freeRam: document.getElementById('free-ram'),
+    hibernateToggle: document.getElementById('hibernate-toggle'),
+    hibernateMinutes: document.getElementById('hibernate-minutes'),
+    hibernatePinned: document.getElementById('hibernate-pinned'),
+    hibernateAggressive: document.getElementById('hibernate-aggressive'),
+    hibernateMaxTabs: document.getElementById('hibernate-max-tabs'),
+    hibernateStartup: document.getElementById('hibernate-startup'),
+    hibernateWhitelist: document.getElementById('hibernate-whitelist'),
+    whitelistNote: document.getElementById('whitelist-note'),
+    hibernateAll: document.getElementById('hibernate-all'),
+    recTitle: document.getElementById('rec-title'),
+    recEstimate: document.getElementById('rec-estimate'),
+    recList: document.getElementById('rec-list'),
+    recEmpty: document.getElementById('rec-empty'),
+    freeRecommended: document.getElementById('free-recommended'),
+    recConfirm: document.getElementById('rec-confirm'),
+    recConfirmText: document.getElementById('rec-confirm-text'),
+    recConfirmYes: document.getElementById('rec-confirm-yes'),
+    recConfirmNo: document.getElementById('rec-confirm-no'),
+    tabList: document.getElementById('tab-list'),
+    tabShowMore: document.getElementById('tab-show-more'),
+    tabEmpty: document.getElementById('tab-empty')
   };
 
   var extensions = [];        // ExtensionInfo[], self and non-extensions removed
@@ -43,6 +71,18 @@
   var bulkBusy = false;
   var reloadTimer = null;
   var overdueReloadedFor = {}; // deadline value -> true, avoids reload loops
+  var view = 'extensions';
+  var tabsGranted = false;
+  var dashTabs = [];
+  var dashMemory = null;
+  var dashProcessMemory = null;
+  var dashBusy = false;
+  var dashRecommendations = [];
+  var dashRecAttributed = null;
+  var recConfirmCount = null; // armed two-step confirm, count it showed
+  var dashTimer = null;
+  var tabShowLimit = 50; // render cap: long lists stay fast to open
+  var popupTabListeners = false;
 
   /* ---------------- small helpers ---------------- */
 
@@ -378,7 +418,7 @@
 
   function renderBanner() {
     var stopped = stoppedAlwaysRun();
-    if (!stopped.length) {
+    if (!stopped.length || view === 'tabs') {
       els.banner.hidden = true;
       return;
     }
@@ -599,6 +639,593 @@
     });
   }
 
+  /* ---------------- Tabs & RAM dashboard ---------------- */
+
+  function setView(name) {
+    view = name;
+    var tabs = name === 'tabs';
+    els.viewExtensions.hidden = tabs;
+    els.viewTabs.hidden = !tabs;
+    els.viewExtensionsBtn.setAttribute('aria-pressed', tabs ? 'false' : 'true');
+    els.viewTabsBtn.setAttribute('aria-pressed', tabs ? 'true' : 'false');
+    els.banner.hidden = tabs || !stoppedAlwaysRun().length;
+    els.footerText.textContent = tabs
+      ? 'Hibernated tabs reload when clicked. Nothing leaves this device.'
+      : 'Stopped extensions use no RAM. Stop All leaves Always-Run on.';
+    if (tabs) {
+      refreshDashboard();
+      startDashTimer();
+    } else {
+      stopDashTimer();
+      render();
+    }
+  }
+
+  /* Auto-refresh only while the popup is open on this view; the interval
+   * is cleared on view switch and on pagehide (popup close). */
+  function startDashTimer() {
+    if (dashTimer) return;
+    dashTimer = setInterval(function () {
+      if (view !== 'tabs' || dashBusy) return;
+      var active = document.activeElement;
+      if (active && (active === els.hibernateMinutes ||
+          els.tabList.contains(active) ||
+          els.recList.contains(active) ||
+          recConfirmCount !== null)) return;
+      refreshDashboard();
+    }, 5000);
+  }
+
+  function stopDashTimer() {
+    if (dashTimer) { clearInterval(dashTimer); dashTimer = null; }
+  }
+
+  function registerPopupTabListeners() {
+    if (popupTabListeners || !chrome.tabs || !chrome.tabs.onUpdated) return;
+    popupTabListeners = true;
+    var refresh = function () {
+      if (view === 'tabs' && !dashBusy) refreshDashboard();
+    };
+    chrome.tabs.onUpdated.addListener(refresh);
+    chrome.tabs.onRemoved.addListener(refresh);
+    chrome.tabs.onActivated.addListener(refresh);
+    chrome.tabs.onCreated.addListener(refresh);
+  }
+
+  function refreshDashboard() {
+    return S.hasOptionalPermissions().then(function (granted) {
+      tabsGranted = granted;
+      els.tabsDenied.hidden = granted;
+      els.tabsMain.hidden = !granted;
+      if (!granted) { dashTabs = []; return null; }
+      registerPopupTabListeners();
+      return chrome.tabs.query({}).then(function (tabs) {
+        dashTabs = tabs.slice().sort(function (a, b) {
+          return (a.windowId - b.windowId) || (a.index - b.index);
+        });
+        return S.seedLastActive(dashTabs);
+      }).then(function (state) {
+        orbitState = state;
+        return Promise.all([
+          S.getSystemMemory(), S.getProcessMemory(),
+          chrome.management.getAll()
+        ]);
+      }).then(function (results) {
+        dashMemory = results[0];
+        dashProcessMemory = results[1];
+        extensions = results[2].filter(function (info) {
+          return info.type === 'extension' && info.id !== chrome.runtime.id;
+        });
+        dashRecommendations = S.computeRecommendations(
+          dashTabs, extensions, orbitState, Date.now(), chrome.runtime.id);
+        return S.getRecommendationProcessMemory(dashRecommendations);
+      }).then(function (attributed) {
+        dashRecAttributed = attributed;
+        renderDashboard();
+      });
+    }).catch(function (err) {
+      showMessage('Orbit could not read tabs/RAM: ' + errorMessage(err), true);
+    });
+  }
+
+  function idleText(tab) {
+    var since = S.lastActiveOf(tab, orbitState);
+    if (since === null) return 'idle time unknown yet';
+    var minutes = Math.floor((Date.now() - since) / 60000);
+    if (minutes < 1) return 'idle under 1m';
+    if (minutes < 60) return 'idle ' + minutes + 'm';
+    var hours = Math.floor(minutes / 60);
+    var rest = minutes % 60;
+    return 'idle ' + hours + 'h' + (rest ? ' ' + rest + 'm' : '');
+  }
+
+  function tabStateText(tab) {
+    var parts = [];
+    if (tab.discarded) parts.push('Hibernated');
+    else if (tab.active) parts.push('Active');
+    else parts.push('Inactive');
+    if (tab.pinned) parts.push('Pinned');
+    if (tab.audible) parts.push('Playing audio');
+    /* Visible protection reason (a disabled button's tooltip alone is
+     * not discoverable): whitelist / internal / browser-protected. */
+    if (!tab.discarded && orbitState &&
+        S.isWhitelisted(tab.url, orbitState.hibernate.whitelist)) {
+      parts.push('Whitelisted');
+    } else if (!tab.discarded && !/^(https?|file):/i.test(tab.url || '')) {
+      parts.push('Internal page');
+    } else if (!tab.discarded && tab.autoDiscardable === false) {
+      parts.push('Browser protects this tab');
+    }
+    if (!tab.discarded && !tab.active) parts.push(idleText(tab));
+    return parts.join(' \u00b7 ');
+  }
+
+  function tabLetterTile(tab) {
+    var domain = S.domainOf(tab.url);
+    var source = domain || cleanName(tab.title || '');
+    var clean = source.replace(/[^A-Za-z0-9]/g, '');
+    return el('span', 'tab-icon tab-icon-tile',
+      clean ? clean.charAt(0).toUpperCase() : '?');
+  }
+
+  function renderTabRow(tab) {
+    var row = el('li', 'tab-row' + (tab.discarded ? ' is-hibernated' : ''));
+
+    /* Only locally-held favicons are shown (data:/chrome:). A remote
+     * favicon URL would mean a network request, breaking zero-network,
+     * so other tabs get a letter tile instead. */
+    var fav = tab.favIconUrl;
+    if (typeof fav === 'string' &&
+        (fav.indexOf('data:image/') === 0 || fav.indexOf('chrome:') === 0)) {
+      var icon = el('img', 'tab-icon');
+      icon.alt = '';
+      icon.width = 24;
+      icon.height = 24;
+      icon.decoding = 'async';
+      icon.addEventListener('error', function () {
+        icon.replaceWith(tabLetterTile(tab));
+      });
+      icon.src = fav;
+      row.appendChild(icon);
+    } else {
+      row.appendChild(tabLetterTile(tab));
+    }
+
+    var main = el('div', 'tab-main');
+    var domain = S.domainOf(tab.url);
+    var title = cleanName(tab.title || '') || domain || 'Untitled tab';
+    var name = el('p', 'tab-name', title);
+    name.title = tab.title || title;
+    main.appendChild(name);
+    main.appendChild(el('p', 'tab-meta',
+      (domain ? domain + ' \u00b7 ' : '') + tabStateText(tab)));
+    row.appendChild(main);
+
+    var check = S.tabEligibility(
+      tab, orbitState.hibernate, S.lastActiveOf(tab, orbitState),
+      Date.now(), true);
+    var btn = el('button', 'hibernate-btn',
+      tab.discarded ? 'Hibernated' : 'Hibernate');
+    btn.type = 'button';
+    btn.disabled = dashBusy || !check.eligible;
+    if (!check.eligible && !tab.discarded) {
+      btn.title = 'Cannot hibernate: ' + check.reason;
+    }
+    btn.setAttribute('aria-label', 'Hibernate tab ' + title);
+    btn.addEventListener('click', function () { onHibernateTab(tab); });
+    row.appendChild(btn);
+    return row;
+  }
+
+  function renderRecommendations() {
+    dashRecommendations = S.computeRecommendations(
+      dashTabs, extensions, orbitState, Date.now(), chrome.runtime.id);
+    var recs = dashRecommendations;
+    els.recTitle.textContent = 'Recommended to free (' + recs.length + ')';
+    var attributed = (dashRecAttributed &&
+      dashRecAttributed.total === recs.length) ? dashRecAttributed : null;
+    els.recEstimate.textContent = recs.length
+      ? S.recommendationEstimate(recs, attributed).text
+      : 'Estimate: nothing to free.';
+    els.recEmpty.hidden = recs.length > 0;
+    els.freeRecommended.disabled = dashBusy || recs.length === 0;
+    els.freeRecommended.textContent =
+      'Free recommended (' + recs.length + ')';
+    if (recConfirmCount !== null && recConfirmCount !== recs.length) {
+      recConfirmCount = null; // list changed under the confirm: disarm
+    }
+    els.recConfirm.hidden = recConfirmCount === null;
+    if (recConfirmCount !== null) {
+      els.recConfirmText.textContent =
+        'Free these ' + recConfirmCount + ' recommended item' +
+        (recConfirmCount === 1 ? '' : 's') +
+        '? Tabs hibernate (reload on click); On-Demand extensions ' +
+        'stop. Nothing else is touched.';
+      els.recConfirmYes.textContent =
+        'Yes, free ' + recConfirmCount;
+      els.recConfirmYes.disabled = dashBusy;
+      els.recConfirmNo.disabled = dashBusy;
+    }
+    var frag = document.createDocumentFragment();
+    recs.forEach(function (rec) {
+      var row = el('li', 'rec-row');
+      var main = el('div', 'rec-main');
+      var title = cleanName(rec.title || '') || rec.domain || 'Untitled';
+      var name = el('p', 'rec-name', title);
+      name.title = rec.title || title;
+      main.appendChild(name);
+      main.appendChild(el('p', 'rec-reason',
+        (rec.kind === 'tab' ? 'Tab' : 'Extension') +
+        (rec.domain ? ' · ' + rec.domain : '') + ' · ' + rec.reasonText));
+      row.appendChild(main);
+      var btn = el('button', 'rec-btn',
+        rec.kind === 'tab' ? 'Hibernate' : 'Stop');
+      btn.type = 'button';
+      btn.disabled = dashBusy;
+      btn.setAttribute('aria-label',
+        (rec.kind === 'tab' ? 'Hibernate recommended tab ' : 'Stop recommended extension ') +
+        title);
+      btn.addEventListener('click', function () {
+        onFreeRecommendedItem(rec);
+      });
+      row.appendChild(btn);
+      frag.appendChild(row);
+    });
+    els.recList.textContent = '';
+    els.recList.appendChild(frag);
+  }
+
+  function renderDashboard() {
+    if (dashMemory) {
+      els.ramLine.textContent =
+        S.formatBytes(dashMemory.used) + ' of ' +
+        S.formatBytes(dashMemory.total) + ' used (' +
+        dashMemory.usedPct + '%) \u00b7 ' +
+        S.formatBytes(dashMemory.available) + ' available';
+      els.ramBarFill.style.width = dashMemory.usedPct + '%';
+      els.ramBarWrap.setAttribute('aria-label',
+        'System memory ' + dashMemory.usedPct + '% used');
+    } else {
+      els.ramLine.textContent = 'System RAM unavailable in this browser.';
+      els.ramBarFill.style.width = '0%';
+    }
+
+    var running = extensions.filter(function (i) { return i.enabled; }).length;
+    if (dashProcessMemory) {
+      els.profileRamLine.textContent =
+        'Browser processes (whole browser, all profiles): ' +
+        S.formatBytes(dashProcessMemory.bytes) + ' across ' +
+        dashProcessMemory.processes + ' processes.';
+    } else {
+      els.profileRamLine.textContent =
+        'Per-profile RAM not exposed by browser API. Counts below are ' +
+        'the honest proxy; no per-tab MB is invented.';
+    }
+
+    var active = dashTabs.filter(function (tab) { return tab.active; }).length;
+    var hibernated = dashTabs.filter(function (tab) {
+      return tab.discarded;
+    }).length;
+    els.dashCounts.textContent =
+      'Tabs: ' + dashTabs.length + ' total \u00b7 ' + active +
+      ' active \u00b7 ' + hibernated + ' hibernated. Extensions: ' +
+      running + ' running \u00b7 ' + (extensions.length - running) +
+      ' stopped.';
+
+    var cfg = orbitState.hibernate;
+    els.hibernateToggle.setAttribute(
+      'aria-checked', cfg.enabled ? 'true' : 'false');
+    if (document.activeElement !== els.hibernateMinutes) {
+      els.hibernateMinutes.value = String(cfg.minutes);
+    }
+    els.hibernatePinned.checked = cfg.includePinned;
+    els.hibernateAggressive.checked = cfg.aggressive;
+    els.hibernateStartup.checked = cfg.startupDiscard;
+    if (document.activeElement !== els.hibernateMaxTabs) {
+      els.hibernateMaxTabs.value = String(cfg.maxTabs);
+    }
+    if (document.activeElement !== els.hibernateWhitelist) {
+      els.hibernateWhitelist.value = cfg.whitelist.join(', ');
+    }
+    els.whitelistNote.textContent = cfg.whitelist.length
+      ? cfg.whitelist.length + ' site' +
+        (cfg.whitelist.length === 1 ? '' : 's') +
+        ' protected (subdomains included).'
+      : 'One domain per line or comma-separated; subdomains included.';
+    els.freeRam.disabled = dashBusy;
+    els.hibernateAll.disabled = dashBusy;
+    els.dashRefresh.disabled = dashBusy;
+    renderRecommendations();
+
+    /* Render cap + one fragment: opening the popup with hundreds of
+     * tabs builds at most tabShowLimit rows; "Show more" raises it. */
+    var frag = document.createDocumentFragment();
+    dashTabs.slice(0, tabShowLimit).forEach(function (tab) {
+      frag.appendChild(renderTabRow(tab));
+    });
+    els.tabList.textContent = '';
+    els.tabList.appendChild(frag);
+    els.tabEmpty.hidden = dashTabs.length > 0;
+    var hiddenTabs = dashTabs.length - tabShowLimit;
+    els.tabShowMore.hidden = hiddenTabs <= 0;
+    if (hiddenTabs > 0) {
+      els.tabShowMore.textContent =
+        'Show more tabs (' + hiddenTabs + ' hidden)';
+    }
+  }
+
+  function sendWorker(message, fallback) {
+    return chrome.runtime.sendMessage(message).then(function (result) {
+      if (!result || result.error) {
+        throw new Error(result && result.error
+          ? result.error : 'No result from background worker.');
+      }
+      return result;
+    }).catch(function () { return fallback(); });
+  }
+
+  function syncHibernateWorker() {
+    return sendWorker({ type: 'orbit-hibernate-sync' }, function () {
+      return { ok: true };
+    });
+  }
+
+  function onEnableTabs() {
+    hideMessage();
+    S.requestOptionalPermissions().then(function (granted) {
+      if (!granted) {
+        showMessage(
+          'Tabs & RAM stays off: the browser permission was not granted. ' +
+          'Extension control still works.', true);
+        return refreshDashboard();
+      }
+      return syncHibernateWorker().then(refreshDashboard).then(function () {
+        showMessage(
+          'Tabs & RAM enabled. Tab titles/URLs stay on this device; ' +
+          'zero network.', false);
+      });
+    });
+  }
+
+  function saveHibernateSettings(partial, doneText) {
+    hideMessage();
+    return S.setHibernateSettings(partial).then(function () {
+      return S.loadState();
+    }).then(function (state) {
+      orbitState = state;
+      return syncHibernateWorker();
+    }).then(function () {
+      if (doneText) showMessage(doneText, false);
+      renderDashboard();
+    }).catch(function (err) {
+      showMessage(errorMessage(err), true);
+      return refreshDashboard();
+    });
+  }
+
+  function onHibernateToggle() {
+    var turningOn = !orbitState.hibernate.enabled;
+    if (!turningOn) {
+      saveHibernateSettings({ enabled: false },
+        'Automatic tab hibernation off.');
+      return;
+    }
+    /* The toggle lives in the granted view, but the permission may have
+     * been revoked while the popup was open: re-ask before enabling. */
+    S.hasOptionalPermissions().then(function (granted) {
+      if (granted) return true;
+      return S.requestOptionalPermissions();
+    }).then(function (granted) {
+      if (!granted) {
+        showMessage(
+          'Hibernation stays off: the tabs permission was not granted.',
+          true);
+        return refreshDashboard();
+      }
+      return saveHibernateSettings({ enabled: true },
+        'Hibernation on: tabs idle for ' + orbitState.hibernate.minutes +
+        ' minutes will hibernate. Active, audible' +
+        (orbitState.hibernate.includePinned ? '' : ', and pinned') +
+        ' tabs are protected.');
+    });
+  }
+
+  function onHibernateMinutes() {
+    var minutes = S.clampHibernateMinutes(els.hibernateMinutes.value);
+    els.hibernateMinutes.value = String(minutes);
+    saveHibernateSettings({ minutes: minutes },
+      'Idle time set to ' + minutes + ' minutes.');
+  }
+
+  function onHibernateAll() {
+    if (dashBusy) return;
+    dashBusy = true;
+    hideMessage();
+    renderDashboard();
+    sendWorker({ type: 'orbit-hibernate-all' }, function () {
+      return S.discardEligibleTabs(true);
+    }).then(function (result) {
+      dashBusy = false;
+      if (result.denied) {
+        showMessage('Tabs permission needed before hibernating.', true);
+      } else {
+        showMessage(
+          'Hibernated ' + result.discarded + ' inactive tab' +
+          (result.discarded === 1 ? '' : 's') +
+          (result.failed
+            ? '; ' + result.failed + ' could not be hibernated.' : '.'),
+          !!result.failed);
+      }
+      return refreshDashboard();
+    }).catch(function (err) {
+      dashBusy = false;
+      showMessage(errorMessage(err), true);
+      return refreshDashboard();
+    });
+  }
+
+  function onHibernateTab(tab) {
+    if (dashBusy) return;
+    dashBusy = true;
+    hideMessage();
+    sendWorker({ type: 'orbit-hibernate-tab', tabId: tab.id }, function () {
+      return S.discardTabById(tab.id);
+    }).then(function (result) {
+      dashBusy = false;
+      if (result.discarded) {
+        showMessage('Tab hibernated. Click it to reload.', false);
+      } else {
+        showMessage('Could not hibernate that tab: ' +
+          (result.reason || 'browser refused') + '.', true);
+      }
+      return refreshDashboard();
+    }).catch(function (err) {
+      dashBusy = false;
+      showMessage(errorMessage(err), true);
+      return refreshDashboard();
+    });
+  }
+
+  /* One recommended item. The worker re-checks that it is still
+   * recommended right now; the popup list is never trusted. */
+  function onFreeRecommendedItem(rec) {
+    if (dashBusy) return;
+    dashBusy = true;
+    recConfirmCount = null;
+    hideMessage();
+    renderDashboard();
+    sendWorker({
+      type: 'orbit-free-recommended-item', kind: rec.kind, id: rec.id
+    }, function () {
+      return S.freeRecommendedItem(rec.kind, rec.id);
+    }).then(function (result) {
+      dashBusy = false;
+      if (result.acted) {
+        showMessage(rec.kind === 'tab'
+          ? 'Recommended tab hibernated. Click it to reload.'
+          : 'Recommended extension stopped.', false);
+      } else {
+        showMessage('Not freed: ' +
+          (result.reason || 'no longer recommended') + '.', true);
+      }
+      return load().then(refreshDashboard);
+    }).catch(function (err) {
+      dashBusy = false;
+      showMessage(errorMessage(err), true);
+      return refreshDashboard();
+    });
+  }
+
+  /* Two-step confirm in the UI (no window.confirm): first click arms
+   * and shows the exact count, second click runs it in the worker. */
+  function onFreeRecommendedArm() {
+    if (dashBusy || !dashRecommendations.length) return;
+    recConfirmCount = dashRecommendations.length;
+    hideMessage();
+    renderDashboard();
+    els.recConfirmYes.focus();
+  }
+
+  function onFreeRecommendedCancel() {
+    recConfirmCount = null;
+    renderDashboard();
+    els.freeRecommended.focus();
+  }
+
+  function onFreeRecommended() {
+    if (dashBusy || recConfirmCount === null) return;
+    dashBusy = true;
+    recConfirmCount = null;
+    hideMessage();
+    renderDashboard();
+    S.getSystemMemory().then(function (before) {
+      return sendWorker({ type: 'orbit-free-recommended' }, function () {
+        return S.freeRecommended();
+      }).then(function (result) {
+        return new Promise(function (resolve) {
+          setTimeout(resolve, 1200);
+        }).then(function () {
+          return S.getSystemMemory().then(function (after) {
+            return { result: result, before: before || result.before,
+                     after: after || result.after };
+          });
+        });
+      });
+    }).then(function (out) {
+      dashBusy = false;
+      var r = out.result;
+      var text = 'Free recommended: hibernated ' + r.discarded + ' tab' +
+        (r.discarded === 1 ? '' : 's') + ', stopped ' + r.stopped +
+        ' extension' + (r.stopped === 1 ? '' : 's') +
+        ' of ' + r.recommended + ' recommended.';
+      if (r.failed) {
+        text += ' ' + r.failed + ' skipped (no longer eligible).';
+      }
+      if (r.tabsDenied) {
+        text += ' Tabs were skipped (permission not granted).';
+      }
+      if (out.before && out.after) {
+        text += ' Available RAM ' + S.formatBytes(out.before.available) +
+          ' \u2192 ' + S.formatBytes(out.after.available) + '.';
+      }
+      showMessage(text, !!r.failed);
+      return load().then(refreshDashboard);
+    }).catch(function (err) {
+      dashBusy = false;
+      showMessage('Free recommended failed: ' + errorMessage(err), true);
+      return refreshDashboard();
+    });
+  }
+
+  function onFreeRam() {
+    if (dashBusy || bulkBusy) return;
+    dashBusy = true;
+    hideMessage();
+    els.freeRam.disabled = true;
+    els.freeRamDenied.disabled = true;
+    els.freeRam.textContent = 'Freeing…';
+    S.getSystemMemory().then(function (before) {
+      return sendWorker({ type: 'orbit-free-ram' }, function () {
+        return S.freeRam();
+      }).then(function (result) {
+        /* Give the OS a moment to actually reclaim pages before the
+         * after figure; the work itself already finished in the worker,
+         * so closing the popup now loses only this message. */
+        return new Promise(function (resolve) {
+          setTimeout(resolve, 1200);
+        }).then(function () {
+          return S.getSystemMemory().then(function (after) {
+            return { result: result, before: before || result.before,
+                     after: after || result.after };
+          });
+        });
+      });
+    }).then(function (out) {
+      dashBusy = false;
+      els.freeRam.textContent = 'Free RAM (all)';
+      els.freeRamDenied.disabled = false;
+      var r = out.result;
+      var text = 'Free RAM (all): hibernated ' + r.discarded + ' tab' +
+        (r.discarded === 1 ? '' : 's') + ', stopped ' + r.stopped +
+        ' On-Demand extension' + (r.stopped === 1 ? '' : 's') + '.';
+      if (r.tabsDenied) {
+        text += ' Tabs were skipped (permission not granted).';
+      }
+      if (out.before && out.after) {
+        text += ' Available RAM ' + S.formatBytes(out.before.available) +
+          ' \u2192 ' + S.formatBytes(out.after.available) + '.';
+      }
+      showMessage(text, false);
+      return load().then(refreshDashboard);
+    }).catch(function (err) {
+      dashBusy = false;
+      els.freeRam.textContent = 'Free RAM (all)';
+      els.freeRamDenied.disabled = false;
+      showMessage('Free RAM (all) failed: ' + errorMessage(err), true);
+      return refreshDashboard();
+    });
+  }
+
   /* ---------------- loading + live updates ---------------- */
 
   function load() {
@@ -609,6 +1236,7 @@
         });
         orbitState = results[1];
         render();
+        if (view === 'tabs' && tabsGranted) renderDashboard();
       })
       .catch(function (err) {
         showMessage('Orbit could not list extensions: ' +
@@ -663,6 +1291,75 @@
     render();
   });
 
+  els.viewExtensionsBtn.addEventListener('click', function () {
+    setView('extensions');
+  });
+  els.viewTabsBtn.addEventListener('click', function () { setView('tabs'); });
+  els.enableTabs.addEventListener('click', onEnableTabs);
+  els.freeRamDenied.addEventListener('click', onFreeRam);
+  els.freeRam.addEventListener('click', onFreeRam);
+  els.dashRefresh.addEventListener('click', function () {
+    load().then(refreshDashboard);
+  });
+  els.hibernateToggle.addEventListener('click', onHibernateToggle);
+  els.hibernateMinutes.addEventListener('change', onHibernateMinutes);
+  els.hibernatePinned.addEventListener('change', function () {
+    saveHibernateSettings(
+      { includePinned: els.hibernatePinned.checked },
+      els.hibernatePinned.checked
+        ? 'Pinned tabs can now be hibernated when idle.'
+        : 'Pinned tabs are protected from hibernation.');
+  });
+  els.hibernateAll.addEventListener('click', onHibernateAll);
+  els.tabShowMore.addEventListener('click', function () {
+    tabShowLimit += 100;
+    renderDashboard();
+  });
+  els.hibernateAggressive.addEventListener('change', function () {
+    if (els.hibernateAggressive.checked) {
+      /* Preset: 15m idle. The minutes field stays editable after. */
+      saveHibernateSettings({
+        aggressive: true, minutes: S.AGGRESSIVE_DEFAULT_MINUTES
+      }, 'Aggressive mode on: 15m idle, heavy/duplicate tabs after ' +
+        '5m, oldest tabs past your limit go first.');
+    } else {
+      saveHibernateSettings({ aggressive: false },
+        'Aggressive mode off. Idle time unchanged.');
+    }
+  });
+  els.hibernateMaxTabs.addEventListener('change', function () {
+    var maxTabs = S.clampMaxTabs(els.hibernateMaxTabs.value);
+    els.hibernateMaxTabs.value = String(maxTabs);
+    saveHibernateSettings({ maxTabs: maxTabs },
+      'Aggressive tab limit set to ' + maxTabs + ' tabs.');
+  });
+  els.hibernateStartup.addEventListener('change', function () {
+    saveHibernateSettings(
+      { startupDiscard: els.hibernateStartup.checked },
+      els.hibernateStartup.checked
+        ? 'Restored tabs will hibernate about a minute after startup ' +
+          '(while automatic hibernation is on).'
+        : 'Startup hibernation off.');
+  });
+  els.hibernateWhitelist.addEventListener('change', function () {
+    var list = S.sanitizeWhitelist(els.hibernateWhitelist.value);
+    els.hibernateWhitelist.value = list.join(', ');
+    saveHibernateSettings({ whitelist: list },
+      list.length
+        ? 'Whitelist saved: ' + list.length + ' site' +
+          (list.length === 1 ? '' : 's') + ' will never hibernate.'
+        : 'Whitelist cleared.');
+  });
+  els.freeRecommended.addEventListener('click', onFreeRecommendedArm);
+  els.recConfirmYes.addEventListener('click', onFreeRecommended);
+  els.recConfirmNo.addEventListener('click', onFreeRecommendedCancel);
+  window.addEventListener('pagehide', stopDashTimer);
+  if (chrome.permissions && chrome.permissions.onRemoved) {
+    chrome.permissions.onRemoved.addListener(function () {
+      if (view === 'tabs') refreshDashboard();
+    });
+  }
+
   els.startAll.addEventListener('click', onStartAll);
   els.stopAll.addEventListener('click', onStopAll);
   els.bannerAction.addEventListener('click', onBannerAction);
@@ -690,7 +1387,13 @@
       var active = document.activeElement;
       var inListControl = active && els.list.contains(active) &&
         (active.tagName === 'SELECT' || active.tagName === 'BUTTON');
-      if (!inListControl) render();
+      if (view === 'tabs') {
+        if (tabsGranted && active !== els.hibernateMinutes &&
+            active !== els.hibernateWhitelist &&
+            active !== els.hibernateMaxTabs) {
+          renderDashboard();
+        }
+      } else if (!inListControl) render();
       else tickCountdowns();
     }).catch(function () {});
   });

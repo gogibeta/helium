@@ -1,21 +1,8 @@
 'use strict';
 
-/*
- * Helium Orbit — background service worker.
- *
+/* Helium Orbit — background service worker.
  * Jobs:
- *   1. When an On-Demand extension with a timer starts, arm its auto-stop.
- *   2. When an auto-stop alarm fires, re-check the mode and deadline, then
- *      stop the extension. Always-Run extensions are never auto-stopped.
- *   3. On install / browser startup, reconcile stored deadlines with real
- *      alarms and start any Always-Run extension found stopped.
- *   4. Clean up state when an extension stops or is uninstalled.
- *
- * Orbit only ever asks chrome.management whether an extension is on or off.
- * It cannot see tabs, pages, or activity inside other extensions, so a
- * timer stops its extension when time runs out even if it was just used.
- * Manual Stop from the popup always works and cancels the timer.
- */
+ * 1. When an On-Demand extension with a timer starts, arm its auto-stop. */
 
 importScripts('shared.js');
 
@@ -122,20 +109,16 @@ function reconcile() {
         }
       });
 
+      jobs.push(S.cleanupExtensionStarts(results[1]));
       return Promise.all(jobs);
-    });
+    })
+    .then(syncHibernateAlarm)
+    .then(seedTabActivity);
 }
 
-/*
- * Bulk Start All / Stop All runs here, not in the popup: popup JavaScript
+/* Bulk Start All / Stop All runs here, not in the popup: popup JavaScript
  * dies the moment the popup closes, which used to abandon a bulk run
- * half-way. The worker processes ids sequentially, re-checking each
- * extension (locked and Always-Run rules are re-verified here, never
- * trusted from the message), arms/cancels timers, and reports failures.
- * Enabling from the worker can be refused when the browser wants a user
- * confirmation (permissions increase); those failures are returned and
- * stored so the popup can offer a manual Start.
- */
+ * half-way. The worker processes ids sequentially, re-checking each */
 function runBulk(enabled, ids) {
   var failures = [];
   var succeeded = 0;
@@ -181,18 +164,57 @@ function runBulk(enabled, ids) {
   });
 }
 
+/* Popup -> worker messages. Bulk extension runs, manual hibernation, and
+ * Free RAM live here so closing the popup cannot abandon them half-way.
+ * Only Orbit's own pages may send these, and every rule (locked, */
 chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
-  if (!message || message.type !== 'orbit-bulk' ||
-      !Array.isArray(message.ids)) {
-    return false;
-  }
   if (!sender || sender.id !== chrome.runtime.id) return false;
-  runBulk(!!message.enabled, message.ids.slice(0, 500))
-    .then(sendResponse)
-    .catch(function (err) {
-      sendResponse({ succeeded: 0, failures: [errorMessage(err)] });
+  if (!message || typeof message.type !== 'string') return false;
+
+  function reply(promise) {
+    promise.then(sendResponse).catch(function (err) {
+      sendResponse({ error: errorMessage(err) });
     });
-  return true; // async sendResponse
+    return true; // async sendResponse
+  }
+
+  if (message.type === 'orbit-bulk') {
+    if (!Array.isArray(message.ids)) return false;
+    return reply(runBulk(!!message.enabled, message.ids.slice(0, 500))
+      .catch(function (err) {
+        return { succeeded: 0, failures: [errorMessage(err)] };
+      }));
+  }
+  if (message.type === 'orbit-hibernate-all') {
+    return reply(S.discardEligibleTabs(true));
+  }
+  if (message.type === 'orbit-hibernate-tab') {
+    if (!Number.isInteger(message.tabId)) return false;
+    return reply(S.discardTabById(message.tabId));
+  }
+  if (message.type === 'orbit-free-ram') {
+    return reply(S.freeRam());
+  }
+  if (message.type === 'orbit-free-recommended') {
+    /* No list is accepted from the popup: the worker re-computes the
+     * recommendations from live tabs/extensions/state and acts only on
+     * that set, so closing the popup cannot abandon the run and a stale
+     * popup list can never hibernate/stop the wrong thing. */
+    return reply(S.freeRecommended());
+  }
+  if (message.type === 'orbit-free-recommended-item') {
+    if ((message.kind !== 'tab' && message.kind !== 'extension') ||
+        (message.kind === 'tab' && !Number.isInteger(message.id)) ||
+        (message.kind === 'extension' && typeof message.id !== 'string')) {
+      return false;
+    }
+    return reply(S.freeRecommendedItem(message.kind, message.id));
+  }
+  if (message.type === 'orbit-hibernate-sync') {
+    return reply(syncHibernateAlarm().then(seedTabActivity)
+      .then(function () { return { ok: true }; }));
+  }
+  return false;
 });
 
 chrome.runtime.onInstalled.addListener(function () {
@@ -202,30 +224,186 @@ chrome.runtime.onInstalled.addListener(function () {
 });
 
 chrome.runtime.onStartup.addListener(function () {
-  reconcile().catch(function (err) { S.recordError(null, errorMessage(err)); });
+  /* Mark first, so tabs used during the grace minute are recorded and
+   * protected; then reconcile and arm the one-shot startup discard.
+   * A plain service-worker restart never runs this, so it can never
+   * re-discard tabs the user has since used. */
+  S.markStartupPending()
+    .then(reconcile)
+    .then(scheduleStartupDiscard)
+    .catch(function (err) { S.recordError(null, errorMessage(err)); });
 });
+
+/* One-shot, ~1 minute after launch: discard restored inactive tabs
+ * (Vivaldi-style lazy load, after the fact) when hibernation +
+ * startup-discard are on and the tabs permission is granted. The */
+function scheduleStartupDiscard() {
+  return Promise.all([S.loadState(), S.hasOptionalPermissions(['tabs'])])
+    .then(function (results) {
+      var cfg = results[0].hibernate;
+      if (!cfg.enabled || !cfg.startupDiscard || !results[1]) return null;
+      return chrome.alarms.create(S.STARTUP_ALARM, { delayInMinutes: 1 });
+    })
+    .catch(function () {});
+}
 
 chrome.management.onEnabled.addListener(function (info) {
   if (!info || info.id === chrome.runtime.id) return;
   S.loadState().then(function (state) {
     var entry = S.modeOf(state, info.id);
-    if (entry.mode === 'ondemand' && entry.timerMinutes > 0) {
-      return S.scheduleAutoStop(info.id, entry.timerMinutes, true);
-    }
-    return null;
+    if (entry.mode !== 'ondemand') return null;
+    /* Observed start, for the recommendation engine's running-long
+     * rule. Extensions already running before Orbit could observe them
+     * keep an honest unknown start (no stamp is invented). */
+    return S.recordExtensionStarted(info.id).then(function () {
+      if (entry.timerMinutes > 0) {
+        return S.scheduleAutoStop(info.id, entry.timerMinutes, true);
+      }
+      return null;
+    });
   }).catch(function (err) { S.recordError(info.id, errorMessage(err)); });
 });
 
 chrome.management.onDisabled.addListener(function (info) {
   if (!info || info.id === chrome.runtime.id) return;
-  S.cancelAutoStop(info.id).catch(function () {});
+  S.cancelAutoStop(info.id)
+    .then(function () { return S.clearExtensionStarted(info.id); })
+    .catch(function () {});
 });
 
 chrome.management.onUninstalled.addListener(function (id) {
   S.forgetExtension(id).catch(function () {});
 });
 
+/* ---------------- tab hibernation (optional "tabs" permission) ---------------- */
+
+var tabListenersRegistered = false;
+var hibernateSignature = null;
+
+function hibernatePeriodMinutes(cfg) {
+  /* Aggressive rules act at 5 idle minutes / a tab limit, so check
+   * every minute or they can lag a full extra period. */
+  if (cfg.aggressive) return 1;
+  return Math.max(1, Math.min(5, cfg.minutes));
+}
+
+/* Keep the periodic check alarm in step with the settings: created only
+ * while hibernation is enabled AND the tabs permission is granted, period
+ * min(configured minutes, 5), or 1 minute in Aggressive mode, so */
+function syncHibernateAlarm() {
+  return Promise.all([S.loadState(), S.hasOptionalPermissions(['tabs'])])
+    .then(function (results) {
+      var cfg = results[0].hibernate;
+      var signature = [cfg.enabled, cfg.minutes, cfg.includePinned,
+        cfg.aggressive, cfg.maxTabs, cfg.startupDiscard,
+        cfg.whitelist.join(','), results[1]].join(':');
+      if (signature === hibernateSignature) return null;
+      hibernateSignature = signature;
+      if (!cfg.enabled || !results[1]) {
+        return Promise.all([
+          chrome.alarms.clear(S.HIBERNATE_ALARM),
+          chrome.alarms.clear(S.STARTUP_ALARM)
+        ]);
+      }
+      return chrome.alarms.create(S.HIBERNATE_ALARM, {
+        periodInMinutes: hibernatePeriodMinutes(cfg),
+        delayInMinutes: hibernatePeriodMinutes(cfg)
+      });
+    })
+    .catch(function () {});
+}
+
+function seedTabActivity() {
+  return S.hasOptionalPermissions(['tabs']).then(function (granted) {
+    if (!granted || !chrome.tabs || !chrome.tabs.query) return null;
+    return chrome.tabs.query({}).then(function (tabs) {
+      return S.seedLastActive(tabs);
+    });
+  }).catch(function () {});
+}
+
+function runHibernateCheck() {
+  return S.loadState().then(function (state) {
+    if (!state.hibernate.enabled) return null;
+    return S.discardEligibleTabs(false);
+  });
+}
+
+/*
+ * chrome.tabs only exists while the optional permission is granted, so
+ * listeners are registered lazily and exactly once: synchronously at
+ * worker start when the namespace is already present, otherwise from
+ * permissions.onAdded when the user grants it in the popup.
+ */
+function registerTabListeners() {
+  if (tabListenersRegistered) return;
+  if (!chrome.tabs || !chrome.tabs.onActivated) return;
+  tabListenersRegistered = true;
+
+  chrome.tabs.onActivated.addListener(function (info) {
+    if (info && Number.isInteger(info.tabId)) {
+      S.recordTabActive(info.tabId).catch(function () {});
+    }
+  });
+  chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+    if (tab && tab.active) {
+      S.recordTabActive(tabId).catch(function () {});
+    }
+  });
+  chrome.tabs.onCreated.addListener(function (tab) {
+    if (tab && Number.isInteger(tab.id)) {
+      /* Creation is not use (session restore creates every tab). */
+      S.recordTabActive(tab.id, undefined, false).catch(function () {});
+    }
+  });
+  chrome.tabs.onRemoved.addListener(function (tabId) {
+    S.forgetTab(tabId).catch(function () {});
+  });
+}
+
+if (chrome.permissions && chrome.permissions.onAdded) {
+  chrome.permissions.onAdded.addListener(function () {
+    registerTabListeners();
+    hibernateSignature = null;
+    syncHibernateAlarm().then(seedTabActivity);
+  });
+  chrome.permissions.onRemoved.addListener(function (removed) {
+    var names = (removed && removed.permissions) || [];
+    if (names.indexOf('tabs') !== -1) {
+      /* Revoking tab access turns hibernation off, so a later re-grant
+       * never silently resumes discarding tabs. */
+      S.setHibernateSettings({ enabled: false }).catch(function () {});
+    }
+    hibernateSignature = null;
+    syncHibernateAlarm();
+  });
+}
+
+/* Settings edits from the popup arrive via storage; only a changed
+ * hibernation signature re-arms the alarm (last-active writes must not
+ * keep resetting its period). */
+chrome.storage.onChanged.addListener(function (changes, area) {
+  if (area !== 'local' || !changes[S.STATE_KEY]) return;
+  syncHibernateAlarm();
+});
+
+registerTabListeners();
+
 chrome.alarms.onAlarm.addListener(function (alarm) {
+  if (alarm && alarm.name === S.STARTUP_ALARM) {
+    S.runStartupDiscard().catch(function (err) {
+      S.recordError(null, 'Startup tab discard failed: ' +
+        errorMessage(err));
+    });
+    return;
+  }
+  if (alarm && alarm.name === S.HIBERNATE_ALARM) {
+    runHibernateCheck().catch(function (err) {
+      S.recordError(null, 'Tab hibernation check failed: ' +
+        errorMessage(err));
+    });
+    return;
+  }
   var id = S.idFromAlarmName(alarm && alarm.name);
   if (!id) return;
   runAutoStop(id).catch(function (err) { S.recordError(id, errorMessage(err)); });

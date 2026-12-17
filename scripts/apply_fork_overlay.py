@@ -1282,7 +1282,7 @@ ORBIT_README_CHROMIUM = """\
 Name: Helium Orbit
 Short Name: orbit
 URL: https://github.com/gogibeta/helium-windows/tree/main/extensions/helium-orbit
-Version: 1.0.0
+Version: 1.1.0
 License: GPL-3.0
 License File: NOT_SHIPPED
 Security Critical: yes

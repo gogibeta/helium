@@ -13,26 +13,12 @@
     <p class="counts" id="counts" aria-live="polite">Loading…</p>
   </header>
 
-  <section class="toolbar" aria-label="Find and control extensions">
-    <div class="search-row">
-      <label class="visually-hidden" for="search">Search extensions</label>
-      <input id="search" type="search" placeholder="Search extensions…"
-             autocomplete="off" spellcheck="false">
-    </div>
-
-    <div class="chips" id="chips" role="group" aria-label="Filter extensions">
-      <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
-      <button type="button" class="chip" data-filter="running" aria-pressed="false">Running</button>
-      <button type="button" class="chip" data-filter="stopped" aria-pressed="false">Stopped</button>
-      <button type="button" class="chip" data-filter="always-on" aria-pressed="false">Always-On</button>
-      <button type="button" class="chip" data-filter="on-demand" aria-pressed="false">On-Demand</button>
-    </div>
-
-    <div class="bulk-row">
-      <button type="button" id="start-all" class="bulk-btn bulk-start">Start All</button>
-      <button type="button" id="stop-all" class="bulk-btn bulk-stop">Stop All</button>
-    </div>
-  </section>
+  <div class="segmented" role="group" aria-label="Orbit view">
+    <button type="button" id="view-extensions-btn" class="segment"
+            aria-pressed="true">Extensions</button>
+    <button type="button" id="view-tabs-btn" class="segment"
+            aria-pressed="false">Tabs &amp; RAM</button>
+  </div>
 
   <div id="banner" class="banner" hidden>
     <p id="banner-text"></p>
@@ -45,17 +31,218 @@
             aria-label="Dismiss message">×</button>
   </div>
 
-  <main>
-    <ul id="extension-list" class="extension-list"></ul>
-    <div id="empty-state" class="empty-state" hidden>
-      <p class="empty-title" id="empty-title">Nothing here</p>
-      <p class="empty-body" id="empty-body"></p>
-      <button type="button" id="empty-clear" class="empty-btn" hidden>Clear search and filters</button>
+  <section id="view-extensions" class="view view-extensions"
+           aria-label="Extensions">
+    <div class="toolbar" aria-label="Find and control extensions">
+      <div class="search-row">
+        <label class="visually-hidden" for="search">Search extensions</label>
+        <input id="search" type="search" placeholder="Search extensions…"
+               autocomplete="off" spellcheck="false">
+      </div>
+
+      <div class="chips" id="chips" role="group" aria-label="Filter extensions">
+        <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" class="chip" data-filter="running" aria-pressed="false">Running</button>
+        <button type="button" class="chip" data-filter="stopped" aria-pressed="false">Stopped</button>
+        <button type="button" class="chip" data-filter="always-on" aria-pressed="false">Always-On</button>
+        <button type="button" class="chip" data-filter="on-demand" aria-pressed="false">On-Demand</button>
+      </div>
+
+      <div class="bulk-row">
+        <button type="button" id="start-all" class="bulk-btn bulk-start">Start All</button>
+        <button type="button" id="stop-all" class="bulk-btn bulk-stop">Stop All</button>
+      </div>
     </div>
-  </main>
+
+    <main>
+      <ul id="extension-list" class="extension-list"></ul>
+      <div id="empty-state" class="empty-state" hidden>
+        <p class="empty-title" id="empty-title">Nothing here</p>
+        <p class="empty-body" id="empty-body"></p>
+        <button type="button" id="empty-clear" class="empty-btn" hidden>Clear search and filters</button>
+      </div>
+    </main>
+  </section>
+
+  <section id="view-tabs" class="view view-tabs" aria-label="Tabs and RAM" hidden>
+    <div id="tabs-denied" class="card" hidden>
+      <h2 class="card-title">Tabs &amp; RAM is off</h2>
+      <p class="card-body">
+        This view hibernates inactive tabs and shows system RAM. It needs
+        two extra permissions — <strong>tabs</strong> and
+        <strong>system memory</strong> — which Orbit only asks for when you
+        press the button below.
+      </p>
+      <p class="card-body">
+        With them, Orbit can see this profile's tab titles and URLs
+        <strong>locally, on this device</strong>, to list and hibernate
+        tabs and to spot useless ones for you — duplicates, heavy sites
+        left idle, many tabs on one site. That detection runs only in
+        this popup/worker; titles and URLs are never stored or sent.
+        Zero network: nothing is sent anywhere, ever. You can revoke
+        the permissions any time in the browser's extension settings;
+        extension control keeps working without them.
+      </p>
+      <div class="card-actions">
+        <button type="button" id="enable-tabs" class="primary-btn">
+          Enable Tabs &amp; RAM
+        </button>
+        <button type="button" id="free-ram-denied" class="plain-btn">
+          Free RAM (extensions only)
+        </button>
+      </div>
+    </div>
+
+    <div id="tabs-main" hidden>
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">System RAM</h2>
+          <button type="button" id="dash-refresh" class="plain-btn small-btn">
+            Refresh
+          </button>
+        </div>
+        <p class="ram-line" id="ram-line">Reading…</p>
+        <div class="ram-bar" role="img" id="ram-bar-wrap"
+             aria-label="System memory used">
+          <div class="ram-bar-fill" id="ram-bar-fill"></div>
+        </div>
+        <p class="card-note" id="profile-ram-line"></p>
+        <p class="card-note" id="dash-counts"></p>
+        <div class="card-actions">
+          <button type="button" id="free-ram" class="primary-btn">
+            Free RAM (all)
+          </button>
+        </div>
+        <p class="card-note">
+          Free RAM (all) hibernates every inactive tab and stops every
+          running On-Demand extension. Always-Run extensions, the active
+          tab, pinned tabs (unless included below), and tabs playing
+          audio are left alone. For only the useless-looking items, use
+          Recommended below instead.
+        </p>
+      </div>
+
+      <div class="card" id="recommended-card">
+        <div class="card-head">
+          <h2 class="card-title" id="rec-title">Recommended to free</h2>
+        </div>
+        <p class="card-note" id="rec-estimate"></p>
+        <ul id="rec-list" class="rec-list"></ul>
+        <p class="card-note" id="rec-empty" hidden>
+          Nothing looks useless right now — no duplicates, heavy idle
+          sites, long-idle tabs, or long-running On-Demand extensions.
+        </p>
+        <div class="card-actions">
+          <button type="button" id="free-recommended" class="primary-btn">
+            Free recommended
+          </button>
+        </div>
+        <div id="rec-confirm" class="rec-confirm" hidden>
+          <p class="card-note" id="rec-confirm-text"></p>
+          <div class="card-actions">
+            <button type="button" id="rec-confirm-yes" class="primary-btn">
+              Yes, free them
+            </button>
+            <button type="button" id="rec-confirm-no" class="plain-btn">
+              Cancel
+            </button>
+          </div>
+        </div>
+        <p class="card-note">
+          Orbit checks locally: duplicates, heavy sites idle, tabs idle
+          past your limit, more than 5 tabs on one site, and On-Demand
+          extensions running long (wallets sooner). It never recommends
+          the active/audible tab, pinned tabs (unless included below),
+          or Always-Run/locked extensions. Free one item, only the
+          recommended set, or everything with Free RAM (all) above.
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">Tab hibernation</h2>
+          <button type="button" id="hibernate-toggle" class="switch"
+                  role="switch" aria-checked="false"
+                  aria-label="Automatic tab hibernation">
+            <span class="knob"></span>
+          </button>
+        </div>
+        <div class="setting-row">
+          <label for="hibernate-minutes">Hibernate tabs idle for</label>
+          <span class="minutes-wrap">
+            <input id="hibernate-minutes" type="number" min="1" max="1440"
+                   step="1" inputmode="numeric">
+            <span>minutes</span>
+          </span>
+        </div>
+        <div class="setting-row">
+          <label for="hibernate-pinned">Include pinned tabs</label>
+          <input id="hibernate-pinned" class="check" type="checkbox">
+        </div>
+        <div class="setting-row">
+          <label for="hibernate-aggressive">Aggressive mode</label>
+          <input id="hibernate-aggressive" class="check" type="checkbox">
+        </div>
+        <p class="card-note">
+          Aggressive: idle time drops to 15 minutes (still editable
+          above), heavy/duplicate tabs hibernate after 5 minutes idle,
+          and past the tab limit below the oldest inactive tabs go
+          first. Hibernated tabs use ~no RAM until you click them.
+        </p>
+        <div class="setting-row">
+          <label for="hibernate-max-tabs">Aggressive tab limit</label>
+          <span class="minutes-wrap">
+            <input id="hibernate-max-tabs" class="num-input" type="number"
+                   min="5" max="500" step="1" inputmode="numeric">
+            <span>tabs</span>
+          </span>
+        </div>
+        <div class="setting-row">
+          <label for="hibernate-startup">Hibernate restored tabs on startup</label>
+          <input id="hibernate-startup" class="check" type="checkbox">
+        </div>
+        <p class="card-note">
+          About a minute after the browser starts, restored inactive
+          tabs hibernate (active, pinned, audible, whitelisted, and
+          tabs you already clicked are kept). Only while automatic
+          hibernation above is on.
+        </p>
+        <div class="setting-row">
+          <label for="hibernate-whitelist">Never hibernate these sites</label>
+        </div>
+        <textarea id="hibernate-whitelist" rows="2" spellcheck="false"
+          placeholder="example.com, mail.example.org"></textarea>
+        <p class="card-note" id="whitelist-note">
+          One domain per line or comma-separated; subdomains included.
+        </p>
+        <div class="card-actions">
+          <button type="button" id="hibernate-all" class="plain-btn">
+            Hibernate all inactive now
+          </button>
+        </div>
+        <p class="card-note">
+          Hibernated tabs stay in the tab strip, use ~no RAM, and reload
+          only when clicked. Orbit cannot see unsaved form input (that
+          would need page access it does not request), so a tab with a
+          half-typed form can be hibernated once idle — pin it, whitelist
+          the site, or use a longer idle time.
+        </p>
+      </div>
+
+      <h2 class="list-title" id="tab-list-title">Tabs in this profile</h2>
+      <ul id="tab-list" class="tab-list"></ul>
+      <button type="button" id="tab-show-more" class="plain-btn show-more" hidden>
+        Show more tabs
+      </button>
+      <div id="tab-empty" class="empty-state" hidden>
+        <p class="empty-title">No tabs</p>
+        <p class="empty-body">No tabs are open in this profile.</p>
+      </div>
+    </div>
+  </section>
 
   <footer class="app-footer">
-    <p>Stopped extensions use no RAM. Stop All leaves Always-Run on.</p>
+    <p id="footer-text">Stopped extensions use no RAM. Stop All leaves Always-Run on.</p>
   </footer>
 
   <script src="shared.js"></script>
