@@ -8,11 +8,8 @@
 </head>
 <body>
   <header class="app-header">
-    <img class="app-logo" src="icons/icon48.png" alt="" width="40" height="40">
-    <div class="app-titles">
-      <h1>Helium Orbit</h1>
-      <p class="tagline">Every extension. One switch.</p>
-    </div>
+    <img class="app-logo" src="icons/icon48.png" alt="" width="28" height="28">
+    <h1>Helium Orbit</h1>
     <p class="counts" id="counts" aria-live="polite">Loading…</p>
   </header>
 
@@ -35,7 +32,6 @@
       <button type="button" id="start-all" class="bulk-btn bulk-start">Start All</button>
       <button type="button" id="stop-all" class="bulk-btn bulk-stop">Stop All</button>
     </div>
-    <p class="bulk-note">Stop All never touches Always-Run or Always-On extensions.</p>
   </section>
 
   <div id="banner" class="banner" hidden>
@@ -59,17 +55,7 @@
   </main>
 
   <footer class="app-footer">
-    <p>
-      Orbit can only see whether an extension is on or off. It cannot see
-      tabs, pages, or activity inside other extensions, so an On-Demand
-      timer stops its extension when time runs out even if it was just
-      used — extend it here if you need more time. Manual Stop always
-      works, and Always-Run extensions are never auto-stopped.
-    </p>
-    <p class="footer-sub">
-      Orbit does not list itself. Themes and apps are not shown.
-      Everything stays on this device; Orbit makes no network requests.
-    </p>
+    <p>Stopped extensions use no RAM. Stop All leaves Always-Run on.</p>
   </footer>
 
   <script src="shared.js"></script>

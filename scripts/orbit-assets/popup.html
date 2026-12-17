@@ -8,11 +8,8 @@
 </head>
 <body>
   <header class="app-header">
-    <img class="app-logo" src="icons/icon48.png" alt="" width="40" height="40">
-    <div class="app-titles">
-      <h1>Helium Orbit</h1>
-      <p class="tagline">Every extension. One switch.</p>
-    </div>
+    <img class="app-logo" src="icons/icon48.png" alt="" width="28" height="28">
+    <h1>Helium Orbit</h1>
     <p class="counts" id="counts" aria-live="polite">Loading…</p>
   </header>
 
@@ -35,7 +32,6 @@
       <button type="button" id="start-all" class="bulk-btn bulk-start">Start All</button>
       <button type="button" id="stop-all" class="bulk-btn bulk-stop">Stop All</button>
     </div>
-    <p class="bulk-note">Stop All never touches Always-Run or Always-On extensions.</p>
   </section>
 
   <div id="banner" class="banner" hidden>
@@ -59,9 +55,7 @@
   </main>
 
   <footer class="app-footer">
-    <p>Stopped = 0 MB RAM. Orbit sees only on/off — never tabs or pages.
-    On-Demand timers stop on time even if just used; extend if needed.
-    Always-Run is never auto-stopped. No network, ever.</p>
+    <p>Stopped extensions use no RAM. Stop All leaves Always-Run on.</p>
   </footer>
 
   <script src="shared.js"></script>

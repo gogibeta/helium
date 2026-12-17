@@ -58,7 +58,6 @@ function runAutoStop(id) {
     }
     var now = Date.now();
     if (deadline > now + 1000) {
-      // Extended after this alarm was armed; wait for the real deadline.
       return chrome.alarms.create(S.alarmName(id), { when: deadline });
     }
     return chrome.management.get(id).then(function (info) {
@@ -73,7 +72,6 @@ function runAutoStop(id) {
         ).then(function () { return S.cancelAutoStop(id); });
       });
     }, function () {
-      // Extension no longer exists.
       return S.forgetExtension(id);
     });
   });
@@ -128,6 +126,75 @@ function reconcile() {
     });
 }
 
+/*
+ * Bulk Start All / Stop All runs here, not in the popup: popup JavaScript
+ * dies the moment the popup closes, which used to abandon a bulk run
+ * half-way. The worker processes ids sequentially, re-checking each
+ * extension (locked and Always-Run rules are re-verified here, never
+ * trusted from the message), arms/cancels timers, and reports failures.
+ * Enabling from the worker can be refused when the browser wants a user
+ * confirmation (permissions increase); those failures are returned and
+ * stored so the popup can offer a manual Start.
+ */
+function runBulk(enabled, ids) {
+  var failures = [];
+  var succeeded = 0;
+  var chain = Promise.resolve();
+  ids.forEach(function (id) {
+    chain = chain.then(function () {
+      return S.loadState().then(function (state) {
+        return chrome.management.get(id).catch(function () {
+          return null; // uninstalled between listing and bulk run: skip
+        }).then(function (info) {
+          if (!info || info.id === chrome.runtime.id) return null;
+          if (!info.mayDisable) return null;
+          if (info.enabled === enabled) { succeeded++; return null; }
+          if (!enabled && S.modeOf(state, id).mode === 'always') return null;
+          return chrome.management.setEnabled(id, enabled).then(function () {
+            succeeded++;
+            var entry = S.modeOf(state, id);
+            if (enabled && entry.mode === 'ondemand' &&
+                entry.timerMinutes > 0) {
+              return S.scheduleAutoStop(id, entry.timerMinutes, true);
+            }
+            if (!enabled) return S.cancelAutoStop(id);
+            return null;
+          });
+        });
+      }).catch(function (err) {
+        failures.push(errorMessage(err));
+      });
+    });
+  });
+  return chain.then(function () {
+    if (failures.length) {
+      return S.recordError(null,
+        'Bulk ' + (enabled ? 'start' : 'stop') + ': ' + failures.length +
+        ' extension(s) could not be ' + (enabled ? 'started' : 'stopped') +
+        '. ' + failures[0] +
+        (enabled ? ' Open Orbit and press Start to approve manually.' : ''))
+        .then(function () {
+          return { succeeded: succeeded, failures: failures };
+        });
+    }
+    return { succeeded: succeeded, failures: failures };
+  });
+}
+
+chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+  if (!message || message.type !== 'orbit-bulk' ||
+      !Array.isArray(message.ids)) {
+    return false;
+  }
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  runBulk(!!message.enabled, message.ids.slice(0, 500))
+    .then(sendResponse)
+    .catch(function (err) {
+      sendResponse({ succeeded: 0, failures: [errorMessage(err)] });
+    });
+  return true; // async sendResponse
+});
+
 chrome.runtime.onInstalled.addListener(function () {
   S.ensureDefaults()
     .then(reconcile)
@@ -143,7 +210,6 @@ chrome.management.onEnabled.addListener(function (info) {
   S.loadState().then(function (state) {
     var entry = S.modeOf(state, info.id);
     if (entry.mode === 'ondemand' && entry.timerMinutes > 0) {
-      // Keep an existing countdown if there is one; otherwise start fresh.
       return S.scheduleAutoStop(info.id, entry.timerMinutes, true);
     }
     return null;
@@ -152,10 +218,6 @@ chrome.management.onEnabled.addListener(function (info) {
 
 chrome.management.onDisabled.addListener(function (info) {
   if (!info || info.id === chrome.runtime.id) return;
-  // A manual stop (or our own auto-stop) cancels any pending timer.
-  // Always-Run extensions are deliberately not restarted here: if the user
-  // stopped one by hand, Orbit respects that until the next browser start
-  // or until they press Start in the popup, where it is offered up front.
   S.cancelAutoStop(info.id).catch(function () {});
 });
 

@@ -2,7 +2,7 @@
 
 **Every extension. One switch.**
 
-Version 1.0.2 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` only
+Version 1.0.3 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` only
 
 Orbit lists **every** extension in the profile — wallets, password
 managers, blockers, everything — and lets you start and stop each one from
@@ -236,6 +236,17 @@ Orbit is built to be auditable at a glance:
   enforces this contract on every build.
 
 ## Changelog
+
+### 1.0.3 — flat redesign, icon fix, heavy-extension RAM test
+
+- Removed all gradients and decorative color: flat solid surfaces, one accent
+  color, quiet status text instead of badge pills, no tagline/footer fluff,
+  no version numbers in rows.
+- Icon fix: extensions with no icon or a broken icon now show a clean
+  letter tile, never a broken image or the Orbit logo. Tag-like text in
+  extension names is stripped from display.
+- Live-tested with 15 real heavy extensions; RAM measured before/after
+  Stop All (see release notes / test report).
 
 ### 1.0.2 — live-test fixes + size/RAM optimization
 

@@ -89,10 +89,19 @@
       return a.size - b.size;
     });
     for (var i = 0; i < icons.length; i++) {
-      if (icons[i].size >= 32) return icons[i].url;
+      if (icons[i].size >= 32 && safeIconUrl(icons[i].url)) return icons[i].url;
     }
-    if (icons.length) return icons[icons.length - 1].url;
-    return 'icons/icon48.png';
+    for (var j = icons.length - 1; j >= 0; j--) {
+      if (safeIconUrl(icons[j].url)) return icons[j].url;
+    }
+    return null;
+  }
+
+  function safeIconUrl(url) {
+    return typeof url === 'string' &&
+      (url.indexOf('chrome-extension://') === 0 ||
+       url.indexOf('chrome://extension-icon/') === 0 ||
+       url.indexOf('data:image/') === 0);
   }
 
   function kindLabel(info) {
@@ -155,30 +164,27 @@
 
   /* ---------------- rendering ---------------- */
 
-  function badge(text, className) {
-    return el('span', 'badge ' + className, text);
+  function statusText(info, entry) {
+    var parts = [];
+    if (isLocked(info)) parts.push('Always on');
+    else parts.push(info.enabled ? 'Running' : 'Stopped');
+    if (!isLocked(info) && entry.mode === 'always') parts.push('Always Run');
+    if (!isLocked(info) && entry.mode === 'ondemand') parts.push('On-Demand');
+    var kind = kindLabel(info);
+    if (kind && kind !== 'Developer') parts.push(kind);
+    return parts.join(' \u00b7 ');
   }
 
-  function renderBadges(info, entry) {
-    var wrap = el('div', 'badges');
-    if (isLocked(info)) {
-      wrap.appendChild(badge('Always On', 'badge-always-on'));
-      if (!info.enabled) {
-        wrap.appendChild(badge('Stopped — 0 MB', 'badge-stopped'));
-      }
-    } else {
-      wrap.appendChild(info.enabled
-        ? badge('Running', 'badge-running')
-        : badge('Stopped — 0 MB', 'badge-stopped'));
-      if (entry.mode === 'always') {
-        wrap.appendChild(badge('Always Run', 'badge-always-run'));
-      } else if (entry.mode === 'ondemand') {
-        wrap.appendChild(badge('On-Demand', 'badge-on-demand'));
-      }
-    }
-    var kind = kindLabel(info);
-    if (kind) wrap.appendChild(badge(kind, 'badge-kind'));
-    return wrap;
+  function letterTile(info) {
+    var clean = info.name.replace(/[^A-Za-z0-9]/g, '');
+    return el('span', 'ext-icon ext-icon-tile',
+      clean ? clean.charAt(0).toUpperCase() : '?');
+  }
+
+  function cleanName(name) {
+    var cleaned = name.replace(/<[^>]*>/g, ' ').replace(/[<>]/g, '')
+      .replace(/\s+/g, ' ').trim();
+    return cleaned || name;
   }
 
   function renderModeControls(info, entry) {
@@ -202,6 +208,7 @@
         modeSelect.appendChild(option);
       });
       modeSelect.value = entry.mode;
+      modeSelect.disabled = !!busy[info.id] || bulkBusy;
       modeSelect.addEventListener('change', function () {
         onModeChange(info, modeSelect.value, entry.timerMinutes);
       });
@@ -220,6 +227,7 @@
         timerSelect.appendChild(option);
       });
       timerSelect.value = String(entry.timerMinutes);
+      timerSelect.disabled = !!busy[info.id] || bulkBusy;
       timerSelect.addEventListener('change', function () {
         onTimerChange(info, Number(timerSelect.value));
       });
@@ -238,6 +246,7 @@
         var extend = el('button', 'extend-btn', '+15m');
         extend.type = 'button';
         extend.dataset.focusKey = 'extend:' + info.id;
+        extend.disabled = !!busy[info.id] || bulkBusy;
         extend.setAttribute(
           'aria-label', 'Extend auto-stop for ' + info.name + ' by 15 minutes');
         extend.addEventListener('click', function () { onExtend(info); });
@@ -253,26 +262,27 @@
 
     var row = el('li', 'ext-row' + (info.enabled ? '' : ' is-stopped'));
 
-    var icon = el('img', 'ext-icon');
-    icon.src = pickIcon(info);
-    icon.alt = '';
-    icon.width = 34;
-    icon.height = 34;
-    icon.addEventListener('error', function () {
-      if (icon.src.indexOf('icons/icon48.png') === -1) {
-        icon.src = 'icons/icon48.png';
-      }
-    });
-    row.appendChild(icon);
+    var iconUrl = pickIcon(info);
+    if (iconUrl) {
+      var icon = el('img', 'ext-icon');
+      icon.alt = '';
+      icon.width = 28;
+      icon.height = 28;
+      icon.decoding = 'async';
+      icon.addEventListener('error', function () {
+        icon.replaceWith(letterTile(info));
+      });
+      icon.src = iconUrl;
+      row.appendChild(icon);
+    } else {
+      row.appendChild(letterTile(info));
+    }
 
     var main = el('div', 'ext-main');
     var titleRow = el('div', 'ext-title-row');
-    var name = el('h2', 'ext-name', info.name);
+    var name = el('h2', 'ext-name', cleanName(info.name));
     name.title = info.name;
     titleRow.appendChild(name);
-    if (info.version) {
-      titleRow.appendChild(el('span', 'ext-version', 'v' + info.version));
-    }
     main.appendChild(titleRow);
 
     if (info.description) {
@@ -281,7 +291,7 @@
       main.appendChild(desc);
     }
 
-    main.appendChild(renderBadges(info, entry));
+    main.appendChild(el('p', 'ext-status', statusText(info, entry)));
 
     if (locked) {
       main.appendChild(el('p', 'ext-note', lockedExplanation(info)));
@@ -323,8 +333,6 @@
       toggle.addEventListener('click', function () { onToggle(info); });
     }
     side.appendChild(toggle);
-    side.appendChild(el('span', 'switch-label',
-      locked ? 'Always On' : (info.enabled ? 'Stop' : 'Start')));
     row.appendChild(side);
 
     return row;
@@ -332,10 +340,8 @@
 
   function renderCounts() {
     var running = extensions.filter(function (i) { return i.enabled; }).length;
-    var stopped = extensions.length - running;
     els.counts.textContent =
-      extensions.length + ' extensions\n' +
-      running + ' running · ' + stopped + ' stopped';
+      running + ' of ' + extensions.length + ' running';
   }
 
   function renderChips() {
@@ -410,7 +416,6 @@
   }
 
   function render() {
-    // Preserve keyboard focus across re-renders.
     var active = document.activeElement;
     var focusKey = active && active.dataset ? active.dataset.focusKey : null;
 
@@ -420,11 +425,12 @@
     renderBanner();
 
     var visible = visibleExtensions();
+    var frag = document.createDocumentFragment();
+    visible.forEach(function (info) { frag.appendChild(renderRow(info)); });
     els.list.textContent = '';
-    visible.forEach(function (info) {
-      els.list.appendChild(renderRow(info));
-    });
+    els.list.appendChild(frag);
     renderEmpty(visible.length);
+    syncCountdownTimer();
 
     if (focusKey) {
       var replacement = els.list.querySelector(
@@ -449,9 +455,6 @@
   function afterStart(info) {
     var entry = entryFor(info);
     if (entry.mode === 'ondemand' && entry.timerMinutes > 0) {
-      // The background also arms this on the enabled event; onlyIfNone makes
-      // the two agree on one deadline. Arming here too means the countdown
-      // shows immediately instead of after a storage round-trip.
       return S.scheduleAutoStop(info.id, entry.timerMinutes, true);
     }
     return Promise.resolve(null);
@@ -481,8 +484,6 @@
       .then(function (state) {
         orbitState = state;
         if (mode === 'always' && !info.enabled && !isLocked(info)) {
-          // Choosing Always Run is an explicit instruction: start it now,
-          // in this click's context, so any approval prompt can appear.
           return setEnabledFriendly(info, true);
         }
         if (mode === 'ondemand' && info.enabled) {
@@ -499,7 +500,6 @@
     S.setMode(info.id, 'ondemand', minutes)
       .then(function () {
         if (minutes > 0 && info.enabled) {
-          // A new timer length restarts the countdown from now.
           return S.scheduleAutoStop(info.id, minutes, false);
         }
         if (minutes === 0) return S.cancelAutoStop(info.id);
@@ -520,29 +520,45 @@
     bulkBusy = true;
     hideMessage();
     render();
-    var failures = [];
-    var chain = Promise.resolve();
-    targets.forEach(function (info) {
-      chain = chain.then(function () {
-        return setEnabledFriendly(info, enabled)
-          .then(function () {
-            return enabled ? afterStart(info) : S.cancelAutoStop(info.id);
-          })
-          .catch(function (err) { failures.push(errorMessage(err)); });
+    chrome.runtime.sendMessage({
+      type: 'orbit-bulk',
+      enabled: enabled,
+      ids: targets.map(function (info) { return info.id; })
+    }).then(function (result) {
+      if (!result || typeof result.succeeded !== 'number') {
+        throw new Error('No result from background worker.');
+      }
+      return result;
+    }).catch(function () {
+      var failures = [];
+      var chain = Promise.resolve();
+      targets.forEach(function (info) {
+        chain = chain.then(function () {
+          return setEnabledFriendly(info, enabled)
+            .then(function () {
+              return enabled ? afterStart(info) : S.cancelAutoStop(info.id);
+            })
+            .catch(function (err) { failures.push(errorMessage(err)); });
+        });
       });
-    });
-    chain.then(function () {
+      return chain.then(function () {
+        return {
+          succeeded: targets.length - failures.length,
+          failures: failures
+        };
+      });
+    }).then(function (result) {
       bulkBusy = false;
-      var succeeded = targets.length - failures.length;
+      var failures = result.failures || [];
       if (failures.length) {
         showMessage(
-          doneText(succeeded, targets.length) + ' ' + failures[0] +
+          doneText(result.succeeded, targets.length) + ' ' + failures[0] +
           (failures.length > 1
             ? ' (and ' + (failures.length - 1) + ' more like it)'
             : ''),
           true);
       } else {
-        showMessage(doneText(succeeded, targets.length), false);
+        showMessage(doneText(result.succeeded, targets.length), false);
       }
       return load();
     });
@@ -617,8 +633,6 @@
         node.textContent = 'Stops in ' + formatCountdown(left);
       } else {
         node.textContent = 'Stopping…';
-        // The background stops it and the disabled event reloads the list.
-        // If that somehow does not arrive, reload once to show the truth.
         if (!overdueReloadedFor[deadline]) {
           overdueReloadedFor[deadline] = true;
           setTimeout(load, 2500);
@@ -630,7 +644,6 @@
   function showStoredBackgroundError() {
     S.loadError().then(function (stored) {
       if (!stored || !stored.message) return;
-      // Only surface recent failures; older ones are stale news.
       if (Date.now() - stored.at > 10 * 60 * 1000) return;
       showMessage(stored.message, true);
     }).catch(function () {});
@@ -672,9 +685,6 @@
 
   chrome.storage.onChanged.addListener(function (changes, area) {
     if (area !== 'local' || !changes[S.STATE_KEY]) return;
-    // Our own writes also land here. Refresh the cached state and the
-    // countdowns, but do not rebuild the list under a focused control —
-    // the action that wrote the state reloads the list itself.
     S.loadState().then(function (state) {
       orbitState = state;
       var active = document.activeElement;
@@ -685,7 +695,16 @@
     }).catch(function () {});
   });
 
-  setInterval(tickCountdowns, 1000);
+  var countdownTimer = null;
+  function syncCountdownTimer() {
+    var needed = !!els.list.querySelector('[data-countdown-for]');
+    if (needed && !countdownTimer) {
+      countdownTimer = setInterval(tickCountdowns, 1000);
+    } else if (!needed && countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  }
 
   load().then(showStoredBackgroundError);
 })();

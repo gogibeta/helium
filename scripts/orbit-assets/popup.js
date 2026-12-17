@@ -94,7 +94,7 @@
     for (var j = icons.length - 1; j >= 0; j--) {
       if (safeIconUrl(icons[j].url)) return icons[j].url;
     }
-    return 'icons/icon48.png';
+    return null;
   }
 
   function safeIconUrl(url) {
@@ -164,30 +164,27 @@
 
   /* ---------------- rendering ---------------- */
 
-  function badge(text, className) {
-    return el('span', 'badge ' + className, text);
+  function statusText(info, entry) {
+    var parts = [];
+    if (isLocked(info)) parts.push('Always on');
+    else parts.push(info.enabled ? 'Running' : 'Stopped');
+    if (!isLocked(info) && entry.mode === 'always') parts.push('Always Run');
+    if (!isLocked(info) && entry.mode === 'ondemand') parts.push('On-Demand');
+    var kind = kindLabel(info);
+    if (kind && kind !== 'Developer') parts.push(kind);
+    return parts.join(' \u00b7 ');
   }
 
-  function renderBadges(info, entry) {
-    var wrap = el('div', 'badges');
-    if (isLocked(info)) {
-      wrap.appendChild(badge('Always On', 'badge-always-on'));
-      if (!info.enabled) {
-        wrap.appendChild(badge('Stopped — 0 MB', 'badge-stopped'));
-      }
-    } else {
-      wrap.appendChild(info.enabled
-        ? badge('Running', 'badge-running')
-        : badge('Stopped — 0 MB', 'badge-stopped'));
-      if (entry.mode === 'always') {
-        wrap.appendChild(badge('Always Run', 'badge-always-run'));
-      } else if (entry.mode === 'ondemand') {
-        wrap.appendChild(badge('On-Demand', 'badge-on-demand'));
-      }
-    }
-    var kind = kindLabel(info);
-    if (kind) wrap.appendChild(badge(kind, 'badge-kind'));
-    return wrap;
+  function letterTile(info) {
+    var clean = info.name.replace(/[^A-Za-z0-9]/g, '');
+    return el('span', 'ext-icon ext-icon-tile',
+      clean ? clean.charAt(0).toUpperCase() : '?');
+  }
+
+  function cleanName(name) {
+    var cleaned = name.replace(/<[^>]*>/g, ' ').replace(/[<>]/g, '')
+      .replace(/\s+/g, ' ').trim();
+    return cleaned || name;
   }
 
   function renderModeControls(info, entry) {
@@ -265,28 +262,27 @@
 
     var row = el('li', 'ext-row' + (info.enabled ? '' : ' is-stopped'));
 
-    var icon = el('img', 'ext-icon');
-    icon.src = pickIcon(info);
-    icon.alt = '';
-    icon.width = 32;
-    icon.height = 32;
-    icon.loading = 'lazy';
-    icon.decoding = 'async';
-    icon.addEventListener('error', function () {
-      if (icon.src.indexOf('icons/icon48.png') === -1) {
-        icon.src = 'icons/icon48.png';
-      }
-    });
-    row.appendChild(icon);
+    var iconUrl = pickIcon(info);
+    if (iconUrl) {
+      var icon = el('img', 'ext-icon');
+      icon.alt = '';
+      icon.width = 28;
+      icon.height = 28;
+      icon.decoding = 'async';
+      icon.addEventListener('error', function () {
+        icon.replaceWith(letterTile(info));
+      });
+      icon.src = iconUrl;
+      row.appendChild(icon);
+    } else {
+      row.appendChild(letterTile(info));
+    }
 
     var main = el('div', 'ext-main');
     var titleRow = el('div', 'ext-title-row');
-    var name = el('h2', 'ext-name', info.name);
+    var name = el('h2', 'ext-name', cleanName(info.name));
     name.title = info.name;
     titleRow.appendChild(name);
-    if (info.version) {
-      titleRow.appendChild(el('span', 'ext-version', 'v' + info.version));
-    }
     main.appendChild(titleRow);
 
     if (info.description) {
@@ -295,7 +291,7 @@
       main.appendChild(desc);
     }
 
-    main.appendChild(renderBadges(info, entry));
+    main.appendChild(el('p', 'ext-status', statusText(info, entry)));
 
     if (locked) {
       main.appendChild(el('p', 'ext-note', lockedExplanation(info)));
@@ -337,8 +333,6 @@
       toggle.addEventListener('click', function () { onToggle(info); });
     }
     side.appendChild(toggle);
-    side.appendChild(el('span', 'switch-label',
-      locked ? 'Always On' : (info.enabled ? 'Stop' : 'Start')));
     row.appendChild(side);
 
     return row;
@@ -346,10 +340,8 @@
 
   function renderCounts() {
     var running = extensions.filter(function (i) { return i.enabled; }).length;
-    var stopped = extensions.length - running;
     els.counts.textContent =
-      extensions.length + ' extensions\n' +
-      running + ' running · ' + stopped + ' stopped';
+      running + ' of ' + extensions.length + ' running';
   }
 
   function renderChips() {
