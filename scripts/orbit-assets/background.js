@@ -58,7 +58,6 @@ function runAutoStop(id) {
     }
     var now = Date.now();
     if (deadline > now + 1000) {
-      // Extended after this alarm was armed; wait for the real deadline.
       return chrome.alarms.create(S.alarmName(id), { when: deadline });
     }
     return chrome.management.get(id).then(function (info) {
@@ -73,7 +72,6 @@ function runAutoStop(id) {
         ).then(function () { return S.cancelAutoStop(id); });
       });
     }, function () {
-      // Extension no longer exists.
       return S.forgetExtension(id);
     });
   });
@@ -188,7 +186,6 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
       !Array.isArray(message.ids)) {
     return false;
   }
-  // Only Orbit's own popup may ask; ids are re-validated in runBulk.
   if (!sender || sender.id !== chrome.runtime.id) return false;
   runBulk(!!message.enabled, message.ids.slice(0, 500))
     .then(sendResponse)
@@ -213,7 +210,6 @@ chrome.management.onEnabled.addListener(function (info) {
   S.loadState().then(function (state) {
     var entry = S.modeOf(state, info.id);
     if (entry.mode === 'ondemand' && entry.timerMinutes > 0) {
-      // Keep an existing countdown if there is one; otherwise start fresh.
       return S.scheduleAutoStop(info.id, entry.timerMinutes, true);
     }
     return null;
@@ -222,10 +218,6 @@ chrome.management.onEnabled.addListener(function (info) {
 
 chrome.management.onDisabled.addListener(function (info) {
   if (!info || info.id === chrome.runtime.id) return;
-  // A manual stop (or our own auto-stop) cancels any pending timer.
-  // Always-Run extensions are deliberately not restarted here: if the user
-  // stopped one by hand, Orbit respects that until the next browser start
-  // or until they press Start in the popup, where it is offered up front.
   S.cancelAutoStop(info.id).catch(function () {});
 });
 

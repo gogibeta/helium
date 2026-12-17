@@ -185,9 +185,6 @@
   function extendAutoStop(id, extraMinutes) {
     return withLock(function () {
       return loadState().then(function (state) {
-        // Only extend a live countdown. If the extension was stopped (or
-        // its timer cancelled) after the popup rendered, arming a fresh
-        // deadline here would leave a phantom timer behind.
         if (typeof state.deadlines[id] !== 'number') return null;
         var now = Date.now();
         var base = Math.max(now, state.deadlines[id]);

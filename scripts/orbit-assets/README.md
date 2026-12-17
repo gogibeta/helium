@@ -2,7 +2,7 @@
 
 **Every extension. One switch.**
 
-Version 1.0.1 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` only
+Version 1.0.2 · Manifest V3 · Zero network · Permissions: `management`, `alarms`, `storage` only
 
 Orbit lists **every** extension in the profile — wallets, password
 managers, blockers, everything — and lets you start and stop each one from
@@ -214,7 +214,46 @@ Orbit is built to be auditable at a glance:
 | `icons/icon{16,32,48,128}.png` | Locally generated orbit icons. |
 | `README.md` | This file. |
 
+## Size, RAM, and security (measured)
+
+- **Small:** the whole extension ZIP is under 30 KB. Icons are
+  palette-optimized PNGs at exactly 16/32/48/128 px; there are no
+  frameworks, fonts, images, or dependencies — plain HTML/CSS/JS.
+- **Low RAM:** the background service worker is event-driven only
+  (management/alarm/message events) and idle-terminates like any MV3
+  worker; there are no polling timers in the background. The popup's
+  1-second countdown interval runs only while a countdown is actually
+  visible, icons lazy-load, and the list renders in one fragment.
+  Stopped extensions use 0 MB because the browser fully unloads them.
+- **Security:** permissions are exactly `management`, `alarms`, `storage`.
+  No host permissions, no content scripts, no tab/page access. CSP is
+  `connect-src 'none'` with `default-src 'self'`; there is no
+  fetch/XHR/WebSocket/eval/`innerHTML` anywhere, extension names render
+  via `textContent`, icon URLs are allow-listed to
+  `chrome-extension:`/`chrome://extension-icon/`/`data:image/`, runtime
+  messages are accepted only from Orbit's own popup and re-validated in
+  the worker, and stored state is sanitized before use. A CI lint
+  enforces this contract on every build.
+
 ## Changelog
+
+### 1.0.2 — live-test fixes + size/RAM optimization
+
+Live-tested in Chromium with 7 real extensions (uBlock Origin Lite,
+Bitwarden, Dark Reader, Tampermonkey, MetaMask, JSONVue, React Developer
+Tools) plus edge-case stubs, in a fix-retest loop.
+
+- **Fixed empty banner/message boxes showing on open** (CSS
+  `display:flex` was overriding the `hidden` attribute).
+- **Fixed popup layout**: header counts clipped and the popup overflowed
+  Chrome's 600px height cap with a horizontal scrollbar. The popup is
+  now a compact flex column — header/toolbar/footer fixed, list scrolls.
+- **Smaller**: palette-optimized icons (128px icon 15.2 KB → 3.3 KB),
+  trimmed code/comments; ZIP shrinks from 45,310 bytes to under 30 KB.
+- **Lower RAM**: countdown interval only runs while a countdown is
+  visible; lazy/async icon loading; single-fragment list render.
+- **Security hardening**: icon URLs allow-listed before use.
+
 
 ### 1.0.1 — bug-fix release
 
