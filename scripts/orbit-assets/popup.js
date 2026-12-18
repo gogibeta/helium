@@ -520,7 +520,10 @@
   }
 
   function onModeChange(info, mode, timerMinutes) {
+    if (busy[info.id] || bulkBusy) return;
+    busy[info.id] = true;
     hideMessage();
+    render();
     S.setMode(info.id, mode, mode === 'ondemand' ? timerMinutes : 0)
       .then(function () { return S.loadState(); })
       .then(function (state) {
@@ -529,16 +532,26 @@
           return setEnabledFriendly(info, true);
         }
         if (mode === 'ondemand' && info.enabled) {
-          return afterStart(info);
+          /* Stamp the observed start now: without it a wallet the user
+           * just switched to On-Demand reads as "running, unknown
+           * start" and is immediately recommended to stop. */
+          return S.recordExtensionStarted(info.id)
+            .then(function () { return afterStart(info); });
         }
         return null;
       })
       .catch(function (err) { showMessage(errorMessage(err), true); })
-      .then(load);
+      .then(function () {
+        delete busy[info.id];
+        return load();
+      });
   }
 
   function onTimerChange(info, minutes) {
+    if (busy[info.id] || bulkBusy) return;
+    busy[info.id] = true;
     hideMessage();
+    render();
     S.setMode(info.id, 'ondemand', minutes)
       .then(function () {
         if (minutes > 0 && info.enabled) {
@@ -548,7 +561,10 @@
         return null;
       })
       .catch(function (err) { showMessage(errorMessage(err), true); })
-      .then(load);
+      .then(function () {
+        delete busy[info.id];
+        return load();
+      });
   }
 
   function onExtend(info) {
@@ -671,6 +687,9 @@
       if (view !== 'tabs' || dashBusy) return;
       var active = document.activeElement;
       if (active && (active === els.hibernateMinutes ||
+          active === els.hibernateWhitelist ||
+          active === els.hibernateMaxTabs ||
+          active === els.hibernateStartupGrace ||
           els.tabList.contains(active) ||
           els.recList.contains(active) ||
           recConfirmCount !== null)) return;
@@ -685,8 +704,15 @@
   function registerPopupTabListeners() {
     if (popupTabListeners || !chrome.tabs || !chrome.tabs.onUpdated) return;
     popupTabListeners = true;
+    var refreshTimer = null;
     var refresh = function () {
-      if (view === 'tabs' && !dashBusy) refreshDashboard();
+      /* Tab-update events arrive in bursts; coalesce them instead of
+       * re-querying tabs/extensions/RAM on every favicon/title change. */
+      if (view !== 'tabs' || dashBusy || refreshTimer) return;
+      refreshTimer = setTimeout(function () {
+        refreshTimer = null;
+        if (view === 'tabs' && !dashBusy) refreshDashboard();
+      }, 600);
     };
     chrome.tabs.onUpdated.addListener(refresh);
     chrome.tabs.onRemoved.addListener(refresh);
@@ -694,8 +720,33 @@
     chrome.tabs.onCreated.addListener(refresh);
   }
 
+  var dashRefreshPromise = null;
+  var dashRefreshQueued = false;
   function refreshDashboard() {
-    return S.hasOptionalPermissions().then(function (granted) {
+    if (dashRefreshPromise) {
+      dashRefreshQueued = true;
+      return dashRefreshPromise;
+    }
+    dashRefreshPromise = refreshDashboardImpl().then(function (result) {
+      dashRefreshPromise = null;
+      if (dashRefreshQueued) {
+        dashRefreshQueued = false;
+        return refreshDashboard();
+      }
+      return result;
+    }, function (err) {
+      dashRefreshPromise = null;
+      dashRefreshQueued = false;
+      throw err;
+    });
+    return dashRefreshPromise;
+  }
+
+  function refreshDashboardImpl() {
+    /* Gate on tabs only: system.memory is a nice-to-have for the RAM
+     * line (getSystemMemory degrades to null), so revoking it alone
+     * must not lock the whole Tabs & RAM view. */
+    return S.hasOptionalPermissions(['tabs']).then(function (granted) {
       tabsGranted = granted;
       els.tabsDenied.hidden = granted;
       els.tabsMain.hidden = !granted;
@@ -982,7 +1033,9 @@
 
   function onEnableTabs() {
     hideMessage();
-    S.requestOptionalPermissions().then(function (granted) {
+    S.requestOptionalPermissions().then(function () {
+      return S.hasOptionalPermissions(['tabs']);
+    }).then(function (granted) {
       if (!granted) {
         showMessage(
           'Tabs & RAM stays off: the browser permission was not granted. ' +
@@ -1022,9 +1075,11 @@
     }
     /* The toggle lives in the granted view, but the permission may have
      * been revoked while the popup was open: re-ask before enabling. */
-    S.hasOptionalPermissions().then(function (granted) {
+    S.hasOptionalPermissions(['tabs']).then(function (granted) {
       if (granted) return true;
-      return S.requestOptionalPermissions();
+      return S.requestOptionalPermissions().then(function () {
+        return S.hasOptionalPermissions(['tabs']);
+      });
     }).then(function (granted) {
       if (!granted) {
         showMessage(
@@ -1218,6 +1273,16 @@
       var text = 'Free RAM (all): hibernated ' + r.discarded + ' tab' +
         (r.discarded === 1 ? '' : 's') + ', stopped ' + r.stopped +
         ' On-Demand extension' + (r.stopped === 1 ? '' : 's') + '.';
+      var failures = (r.discardFailed || 0) + (r.stopFailed || 0);
+      if (r.discardFailed) {
+        text += ' ' + r.discardFailed + ' tab' +
+          (r.discardFailed === 1 ? '' : 's') +
+          ' could not be hibernated.';
+      }
+      if (r.stopFailed) {
+        text += ' ' + r.stopFailed + ' extension' +
+          (r.stopFailed === 1 ? '' : 's') + ' could not be stopped.';
+      }
       if (r.tabsDenied) {
         text += ' Tabs were skipped (permission not granted).';
       }
@@ -1225,7 +1290,7 @@
         text += ' Available RAM ' + S.formatBytes(out.before.available) +
           ' \u2192 ' + S.formatBytes(out.after.available) + '.';
       }
-      showMessage(text, false);
+      showMessage(text, failures > 0);
       return load().then(refreshDashboard);
     }).catch(function (err) {
       dashBusy = false;
@@ -1282,7 +1347,8 @@
   function showStoredBackgroundError() {
     S.loadError().then(function (stored) {
       if (!stored || !stored.message) return;
-      if (Date.now() - stored.at > 10 * 60 * 1000) return;
+      if (typeof stored.at !== 'number' ||
+          Date.now() - stored.at > 10 * 60 * 1000) return;
       showMessage(stored.message, true);
     }).catch(function () {});
   }

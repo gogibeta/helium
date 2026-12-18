@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Helium Orbit — Extension Control",
+  "name": "Helium Orbit \u2014 Extension Control",
   "description": "Every extension. One switch. Start, stop, and schedule extensions; hibernate inactive tabs and watch RAM.",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "permissions": [
     "management",
     "alarms",
@@ -14,7 +14,7 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Helium Orbit — Extension Control",
+    "default_title": "Helium Orbit \u2014 Extension Control",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -32,6 +32,6 @@
     "128": "icons/icon128.png"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' chrome: data:; object-src 'none'"
+    "extension_pages": "default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' chrome: data:; object-src 'none'; base-uri 'none'; form-action 'none'"
   }
 }

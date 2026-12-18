@@ -523,6 +523,19 @@ Orbit is built to be auditable at a glance:
 
 ## Changelog
 
+### 1.2.1 — deep bug audit fixes
+- Lazy Restore first-wake detection is now actually called on worker
+  wake (it was only wired to install/permission events, so a missed
+  `onStartup` still meant no startup sweep); install/update mid-session
+  no longer marks a startup window.
+- Split storage keys (core/activity/startup) so popup and worker writes
+  cannot clobber each other; activity writes are throttled/change-only.
+- Discard/stop operations are serialized and re-validated at act time;
+  counts never claim another run's discard. Free RAM reports failures.
+- Tabs & RAM view needs only the tabs permission (`system.memory` is
+  optional for the RAM line). Aggressive limit ignores pinned/internal
+  tabs; auto-hibernation skips loading tabs.
+
 ### 1.2.0 — Lazy Restore startup sweep + bug hunt
 - Fixed startup hibernation never firing in common installs: it relied
   solely on `runtime.onStartup` (unpacked `--load-extension`/CDP and

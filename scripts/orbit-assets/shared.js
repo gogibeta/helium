@@ -6,6 +6,14 @@
 
 (function (global) {
   var STATE_KEY = 'orbitState';
+  /* Split keys: core (modes/deadlines/settings) vs activity (lastActive)
+   * vs startup window. Popup and worker are separate contexts with only
+   * per-context locks; writing one part can no longer clobber another
+   * part changed concurrently in the other context. Legacy single-key
+   * state is still read (activity/startup fall back to embedded fields). */
+  var LAST_ACTIVE_KEY = 'orbitLastActive';
+  var STARTUP_KEY = 'orbitStartup';
+  var SEEN_VERSION_KEY = 'orbitSeenVersion';
   var ERROR_KEY = 'orbitLastError';
   var ALARM_PREFIX = 'orbit-autostop:';
   var TIMER_OPTIONS = [0, 10, 15, 30, 60];
@@ -278,14 +286,38 @@
   }
 
   function loadState() {
-    return chrome.storage.local.get(STATE_KEY).then(function (got) {
-      return normalizeState(got ? got[STATE_KEY] : null);
-    });
+    return chrome.storage.local
+      .get([STATE_KEY, LAST_ACTIVE_KEY, STARTUP_KEY])
+      .then(function (got) {
+        got = got || {};
+        var core = isPlainObject(got[STATE_KEY]) ? got[STATE_KEY] : {};
+        var raw = {
+          modes: core.modes, deadlines: core.deadlines,
+          hibernate: core.hibernate, extStarted: core.extStarted,
+          lastActive: LAST_ACTIVE_KEY in got
+            ? got[LAST_ACTIVE_KEY] : core.lastActive,
+          startup: STARTUP_KEY in got ? got[STARTUP_KEY] : core.startup
+        };
+        return normalizeState(raw);
+      });
   }
 
-  function saveState(state) {
+  /* parts: subset of ['core','lastActive','startup']; default all. */
+  function saveState(state, parts) {
+    var want = parts || ['core', 'lastActive', 'startup'];
     var payload = {};
-    payload[STATE_KEY] = state;
+    if (want.indexOf('core') !== -1) {
+      payload[STATE_KEY] = {
+        modes: state.modes, deadlines: state.deadlines,
+        hibernate: state.hibernate, extStarted: state.extStarted
+      };
+    }
+    if (want.indexOf('lastActive') !== -1) {
+      payload[LAST_ACTIVE_KEY] = state.lastActive;
+    }
+    if (want.indexOf('startup') !== -1) {
+      payload[STARTUP_KEY] = state.startup;
+    }
     return chrome.storage.local.set(payload);
   }
 
@@ -322,10 +354,22 @@
 
   function ensureDefaults() {
     return withLock(function () {
-      return chrome.storage.local.get(STATE_KEY).then(function (got) {
-        if (!got || !got[STATE_KEY]) return saveState(defaultState());
-        return null;
-      });
+      return chrome.storage.local
+        .get([STATE_KEY, LAST_ACTIVE_KEY, STARTUP_KEY])
+        .then(function (got) {
+          got = got || {};
+          if (!got[STATE_KEY]) return saveState(defaultState());
+          /* Migrate legacy embedded activity/startup to split keys
+           * before any core-only save can drop them. */
+          var core = got[STATE_KEY];
+          var parts = [];
+          if (!(LAST_ACTIVE_KEY in got) && isPlainObject(core) &&
+              core.lastActive) parts.push('lastActive');
+          if (!(STARTUP_KEY in got) && isPlainObject(core) &&
+              'startup' in core) parts.push('startup');
+          if (!parts.length) return null;
+          return saveState(normalizeState(core), parts);
+        });
     });
   }
 
@@ -347,7 +391,7 @@
         var cancel = mode !== 'ondemand' || timerMinutes === 0;
         if (cancel) delete state.deadlines[id];
         if (mode !== 'ondemand') delete state.extStarted[id];
-        return saveState(state).then(function () {
+        return saveState(state, ['core']).then(function () {
           if (cancel) return chrome.alarms.clear(alarmName(id));
           return null;
         }).then(function () {
@@ -372,7 +416,7 @@
         }
         var deadline = now + minutes * 60000;
         state.deadlines[id] = deadline;
-        return saveState(state).then(function () {
+        return saveState(state, ['core']).then(function () {
           return chrome.alarms.create(alarmName(id), { when: deadline });
         }).then(function () { return deadline; });
       });
@@ -389,7 +433,7 @@
         var base = Math.max(now, state.deadlines[id]);
         var deadline = base + extraMinutes * 60000;
         state.deadlines[id] = deadline;
-        return saveState(state).then(function () {
+        return saveState(state, ['core']).then(function () {
           return chrome.alarms.create(alarmName(id), { when: deadline });
         }).then(function () { return deadline; });
       });
@@ -402,7 +446,7 @@
       return loadState().then(function (state) {
         if (Object.prototype.hasOwnProperty.call(state.deadlines, id)) {
           delete state.deadlines[id];
-          return saveState(state);
+          return saveState(state, ['core']);
         }
         return null;
       }).then(function () {
@@ -418,7 +462,7 @@
         delete state.modes[id];
         delete state.deadlines[id];
         delete state.extStarted[id];
-        return saveState(state);
+        return saveState(state, ['core']);
       }).then(function () {
         return chrome.alarms.clear(alarmName(id));
       }).then(function () { return null; });
@@ -434,7 +478,7 @@
       return loadState().then(function (state) {
         if (modeOf(state, id).mode !== 'ondemand') return null;
         state.extStarted[id] = typeof now === 'number' ? now : Date.now();
-        return saveState(state);
+        return saveState(state, ['core']);
       });
     });
   }
@@ -446,7 +490,7 @@
           return null;
         }
         delete state.extStarted[id];
-        return saveState(state);
+        return saveState(state, ['core']);
       });
     });
   }
@@ -467,7 +511,7 @@
             changed = true;
           }
         });
-        return changed ? saveState(state) : null;
+        return changed ? saveState(state, ['core']) : null;
       });
     });
   }
@@ -533,7 +577,7 @@
         }
         var next = normalizeHibernate(merged);
         state.hibernate = next;
-        return saveState(state).then(function () { return next; });
+        return saveState(state, ['core']).then(function () { return next; });
       });
     });
   }
@@ -543,19 +587,32 @@
     return withLock(function () {
       return loadState().then(function (state) {
         var at = typeof now === 'number' ? now : Date.now();
+        /* Tab-update events fire in bursts for the active tab; a stamp
+         * under 15s old is fresh enough for idle/protection maths, so
+         * skip the storage write (and the cross-context clobber window
+         * and storage-listener wake it causes) unless startup-use still
+         * needs recording. */
+        var prev = state.lastActive[tabId];
+        var startupUsePending = countsAsStartupUse !== false &&
+          state.startup && at - state.startup.at < STARTUP_WINDOW_MS &&
+          state.startup.used.indexOf(tabId) === -1;
+        if (typeof prev === 'number' && at - prev < 15000 &&
+            at >= prev && !startupUsePending) {
+          return null;
+        }
         state.lastActive[tabId] = at;
         /* A tab the user actually used after browser startup is never
-         * startup-discarded, even if they already switched away. */
-        /* Tab creation (incl. session restore creating every restored
+         * startup-discarded, even if they already switched away.
+         * Tab creation (incl. session restore creating every restored
          * tab) is not user use: only activation counts, otherwise
          * startup discard would protect the whole restored session. */
-        if (countsAsStartupUse !== false && state.startup &&
-            at - state.startup.at < STARTUP_WINDOW_MS &&
-            state.startup.used.indexOf(tabId) === -1) {
+        var parts = ['lastActive'];
+        if (startupUsePending) {
           state.startup.used.push(tabId);
+          parts.push('startup');
         }
         state.lastActive = pruneLastActive(state.lastActive, null);
-        return saveState(state);
+        return saveState(state, parts);
       });
     });
   }
@@ -567,7 +624,7 @@
           return null;
         }
         delete state.lastActive[tabId];
-        return saveState(state);
+        return saveState(state, ['lastActive']);
       });
     });
   }
@@ -583,6 +640,7 @@
     return withLock(function () {
       return loadState().then(function (state) {
         var liveIds = [];
+        var changed = false;
         (tabs || []).forEach(function (tab) {
           if (!tab || !Number.isInteger(tab.id)) return;
           liveIds.push(tab.id);
@@ -591,11 +649,22 @@
               (typeof tab.lastAccessed === 'number' &&
                tab.lastAccessed > 0 && tab.lastAccessed <= at)
                 ? tab.lastAccessed : at;
+            changed = true;
           }
-          if (tab.active) state.lastActive[tab.id] = at;
+          /* Keep the active tab fresh, but not with a storage write on
+           * every dashboard refresh / hibernation check. */
+          if (tab.active && at - state.lastActive[tab.id] >= 30000) {
+            state.lastActive[tab.id] = at;
+            changed = true;
+          }
         });
-        state.lastActive = pruneLastActive(state.lastActive, liveIds, at);
-        return saveState(state).then(function () { return state; });
+        var pruned = pruneLastActive(state.lastActive, liveIds, at);
+        if (Object.keys(pruned).length !==
+            Object.keys(state.lastActive).length) changed = true;
+        state.lastActive = pruned;
+        if (!changed) return state;
+        return saveState(state, ['lastActive'])
+          .then(function () { return state; });
       });
     });
   }
@@ -656,7 +725,10 @@
     }
     var eligible = (tabs || []).filter(function (tab) {
       var idle = tab && idleMsOf(tab, state, at);
-      return tab && idle !== null && idle >= RECENT_PROTECT_MS &&
+      /* Auto-hibernation never interrupts a loading tab (manual/Free
+       * RAM and the startup sweep still can). */
+      return tab && tab.status !== 'loading' &&
+        idle !== null && idle >= RECENT_PROTECT_MS &&
         tabEligibility(tab, cfg, lastActiveOf(tab, state), at, true).eligible;
     });
     eligible.forEach(function (tab) {
@@ -669,8 +741,13 @@
       }
     });
     if (cfg.aggressive) {
+      /* Only tabs that could ever be hibernated count toward the
+       * limit: pinned-protected and internal pages must not push
+       * ordinary tabs out below the user's limit. */
       var live = (tabs || []).filter(function (tab) {
-        return tab && !tab.discarded;
+        return tab && !tab.discarded &&
+          /^(https?|file):/i.test(tab.url || '') &&
+          !(tab.pinned && !cfg.includePinned);
       }).length;
       var excess = live - cfg.maxTabs - Object.keys(picked).length;
       if (excess > 0) {
@@ -755,6 +832,25 @@
     }, function () { return false; });
   }
 
+  /* Re-check the tab at discard time: it may have become active/audible
+   * (user clicked it) or already hibernated/gone since selection.
+   * Returns 'discarded' | 'failed' | 'skipped' (already done/gone, so
+   * counts never claim another path's discard as this run's success). */
+  function discardOneChecked(tabId) {
+    if (!chrome.tabs || !chrome.tabs.get) {
+      return discardOne(tabId).then(function (ok) {
+        return ok ? 'discarded' : 'failed';
+      });
+    }
+    return chrome.tabs.get(tabId).then(function (tab) {
+      if (!tab || tab.discarded) return 'skipped';
+      if (tab.active || tab.audible) return 'failed';
+      return discardOne(tabId).then(function (ok) {
+        return ok ? 'discarded' : 'failed';
+      });
+    }, function () { return 'skipped'; });
+  }
+
   /* Small parallel batches: sequential discards let Chromium's restore
    * loader keep loading the rest while Orbit works through the list. */
   function discardTabs(tabs) {
@@ -766,18 +862,30 @@
         return Promise.resolve({ discarded: discarded, failed: failed });
       }
       return Promise.all(list.splice(0, 4).map(function (tab) {
-        return discardOne(tab.id).then(function (ok) {
-          if (ok) discarded++; else failed++;
+        return discardOneChecked(tab.id).then(function (status) {
+          if (status === 'discarded') discarded++;
+          else if (status === 'failed') failed++;
         });
       })).then(batch);
     }
     return batch();
   }
 
+  /* Serialize whole discard/stop operations within this context so a
+   * manual Free RAM racing the timed check (or a second click) cannot
+   * double-count the same tabs/extensions. Public wrappers below take
+   * this lock; internal impls call each other directly. */
+  var opQueue = Promise.resolve();
+  function withOpLock(fn) {
+    var run = opQueue.then(fn, fn);
+    opQueue = run.then(function () {}, function () {});
+    return run;
+  }
+
   /* Hibernate tabs. ignoreAge=true is the manual "Hibernate all
  * inactive" / Free RAM path (every eligible tab); false is the timed
  * check (selectAutoDiscardTabs: idle limit, plus aggressive rules). */
-  function discardEligibleTabs(ignoreAge, now) {
+  function discardEligibleTabsImpl(ignoreAge, now) {
     var at = typeof now === 'number' ? now : Date.now();
     return hasOptionalPermissions(['tabs']).then(function (granted) {
       if (!granted || !chrome.tabs || !chrome.tabs.query) {
@@ -813,7 +921,7 @@
           return state.startup;
         }
         state.startup = { at: at, used: [], discarded: 0 };
-        return saveState(state).then(function () { return state.startup; });
+        return saveState(state, ['startup']).then(function () { return state.startup; });
       });
     });
   }
@@ -823,7 +931,7 @@
       return loadState().then(function (state) {
         if (!state.startup) return null;
         state.startup = null;
-        return saveState(state);
+        return saveState(state, ['startup']);
       });
     });
   }
@@ -836,7 +944,7 @@
    * window ends; sweeps are idempotent because discarded/used/protected
    * tabs are never re-selected. Before the grace instant this is a no-op
    * (waiting:true) so tabs the user clicks are recorded as used first. */
-  function runStartupDiscard(now) {
+  function runStartupDiscardImpl(now) {
     var at = typeof now === 'number' ? now : Date.now();
     return hasOptionalPermissions(['tabs']).then(function (granted) {
       if (!granted || !chrome.tabs || !chrome.tabs.query) {
@@ -875,7 +983,7 @@
                   if (latest.startup) {
                     latest.startup.discarded =
                       (latest.startup.discarded || 0) + result.discarded;
-                    return saveState(latest);
+                    return saveState(latest, ['startup']);
                   }
                   return null;
                 });
@@ -889,7 +997,7 @@
 
   /* Hibernate one tab by id, re-checking eligibility (manual: age ignored,
    * active/audible/pinned/internal protections still apply). */
-  function discardTabById(tabId) {
+  function discardTabByIdImpl(tabId) {
     return hasOptionalPermissions(['tabs']).then(function (granted) {
       if (!granted || !chrome.tabs || !chrome.tabs.get) {
         return { denied: true, discarded: false, reason: 'permission needed' };
@@ -901,10 +1009,12 @@
           if (!check.eligible) {
             return { denied: false, discarded: false, reason: check.reason };
           }
-          return discardOne(tabId).then(function (ok) {
+          return discardOneChecked(tabId).then(function (status) {
             return {
-              denied: false, discarded: ok,
-              reason: ok ? '' : 'browser refused'
+              denied: false, discarded: status === 'discarded',
+              reason: status === 'discarded' ? ''
+                : status === 'skipped' ? 'already hibernated'
+                : 'browser refused'
             };
           });
         });
@@ -937,7 +1047,7 @@
       return urlMemo[key];
     }
     var value = compute(url);
-    if (urlMemoSize >= 4096) { urlMemo = {}; urlMemoSize = 0; }
+    if (urlMemoSize >= 1024) { urlMemo = {}; urlMemoSize = 0; }
     urlMemo[key] = value;
     urlMemoSize++;
     return value;
@@ -1281,8 +1391,13 @@
           if (!check.eligible) {
             return { acted: false, reason: check.reason };
           }
-          return discardOne(rec.tabId).then(function (ok) {
-            return { acted: ok, reason: ok ? '' : 'browser refused' };
+          return discardOneChecked(rec.tabId).then(function (status) {
+            return {
+              acted: status === 'discarded',
+              reason: status === 'discarded' ? ''
+                : status === 'skipped' ? 'already hibernated'
+                : 'browser refused'
+            };
           });
         });
       }, function () {
@@ -1318,7 +1433,7 @@
    * set, report counts + available RAM before/after. Distinct from
    * Free RAM (all inactive tabs + all On-Demand extensions).
    */
-  function freeRecommended(now) {
+  function freeRecommendedImpl(now) {
     return getSystemMemory().then(function (before) {
       return collectRecommendations(now).then(function (collected) {
         var discarded = 0;
@@ -1349,7 +1464,7 @@
   }
 
   /* One recommended item, re-validated as still recommended right now. */
-  function freeRecommendedItem(kind, id, now) {
+  function freeRecommendedItemImpl(kind, id, now) {
     return collectRecommendations(now).then(function (collected) {
       var rec = null;
       collected.recommendations.forEach(function (candidate) {
@@ -1374,7 +1489,7 @@
 
   /* Stop every running On-Demand extension (Always Run and locked
    * extensions are never touched; Normal extensions are left alone). */
-  function stopOnDemandExtensions() {
+  function stopOnDemandExtensionsImpl() {
     return Promise.all([loadState(), chrome.management.getAll()])
       .then(function (results) {
         var state = results[0];
@@ -1388,13 +1503,26 @@
         var chain = Promise.resolve();
         targets.forEach(function (info) {
           chain = chain.then(function () {
-            return chrome.management.setEnabled(info.id, false)
-              .then(function () {
-                stopped++;
-                return cancelAutoStop(info.id).then(function () {
-                  return clearExtensionStarted(info.id);
-                });
-              }, function () { failed++; });
+            /* Re-check live: mode/enabled may have changed since the
+             * snapshot (e.g. user just pinned it Always Run). */
+            return Promise.all([loadState(),
+              chrome.management.get(info.id).catch(function () {
+                return null;
+              })]).then(function (fresh) {
+              var live = fresh[1];
+              if (!live || !live.enabled || !live.mayDisable ||
+                  live.id === chrome.runtime.id ||
+                  modeOf(fresh[0], live.id).mode !== 'ondemand') {
+                return null;
+              }
+              return chrome.management.setEnabled(live.id, false)
+                .then(function () {
+                  stopped++;
+                  return cancelAutoStop(live.id).then(function () {
+                    return clearExtensionStarted(live.id);
+                  });
+                }, function () { failed++; });
+            });
           });
         });
         return chain.then(function () {
@@ -1497,10 +1625,10 @@
   /* "Free RAM": hibernate all inactive tabs + stop On-Demand extensions,
    * with system available RAM measured before and after when the optional
    * permission allows. Each half degrades independently. */
-  function freeRam() {
+  function freeRamImpl() {
     return getSystemMemory().then(function (before) {
-      return discardEligibleTabs(true).then(function (tabsResult) {
-        return stopOnDemandExtensions().then(function (extResult) {
+      return discardEligibleTabsImpl(true).then(function (tabsResult) {
+        return stopOnDemandExtensionsImpl().then(function (extResult) {
           return getSystemMemory().then(function (after) {
             return {
               before: before, after: after,
@@ -1514,6 +1642,34 @@
         });
       });
     });
+  }
+
+  function discardEligibleTabs(ignoreAge, now) {
+    return withOpLock(function () {
+      return discardEligibleTabsImpl(ignoreAge, now);
+    });
+  }
+  function runStartupDiscard(now) {
+    return withOpLock(function () { return runStartupDiscardImpl(now); });
+  }
+  function discardTabById(tabId) {
+    return withOpLock(function () { return discardTabByIdImpl(tabId); });
+  }
+  function freeRecommended(now) {
+    return withOpLock(function () { return freeRecommendedImpl(now); });
+  }
+  function freeRecommendedItem(kind, id, now) {
+    return withOpLock(function () {
+      return freeRecommendedItemImpl(kind, id, now);
+    });
+  }
+  function stopOnDemandExtensions() {
+    return withOpLock(function () {
+      return stopOnDemandExtensionsImpl();
+    });
+  }
+  function freeRam() {
+    return withOpLock(function () { return freeRamImpl(); });
   }
 
   function recordError(id, message) {
@@ -1534,6 +1690,9 @@
 
   global.OrbitShared = {
     STATE_KEY: STATE_KEY,
+    LAST_ACTIVE_KEY: LAST_ACTIVE_KEY,
+    STARTUP_KEY: STARTUP_KEY,
+    SEEN_VERSION_KEY: SEEN_VERSION_KEY,
     ERROR_KEY: ERROR_KEY,
     TIMER_OPTIONS: TIMER_OPTIONS,
     MODES: MODES,

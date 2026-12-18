@@ -225,14 +225,46 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
  * worker is terminated mid-window. Tab-created/updated events during the
  * window also trigger a debounced sweep (retry discard-while-loading). */
 var startupSweepTimer = null;
+var startupSweepDeadline = null;
 var startupSweepRunning = false;
+var startupAlarmArmed = false;
 
+/* Keep the earliest requested sweep: a tab finishing loading (500ms)
+ * must not be stuck behind an earlier 10s permission-retry timer. */
 function scheduleStartupSweep(delayMs) {
-  if (startupSweepTimer !== null) return;
+  var deadline = Date.now() + Math.max(0, delayMs);
+  if (startupSweepTimer !== null && startupSweepDeadline <= deadline) {
+    return;
+  }
+  if (startupSweepTimer !== null) clearTimeout(startupSweepTimer);
+  startupSweepDeadline = deadline;
   startupSweepTimer = setTimeout(function () {
     startupSweepTimer = null;
+    startupSweepDeadline = null;
     runStartupSweep();
   }, Math.max(0, delayMs));
+}
+
+/* Arm the 30s backup alarm once. Re-creating it on every 2s sweep
+ * reset its period each time (so it could never fire while sweeps ran)
+ * and churned alarm storage for the whole window. */
+function ensureStartupAlarm() {
+  if (startupAlarmArmed) return;
+  startupAlarmArmed = true;
+  var create = function () {
+    return chrome.alarms.create(S.STARTUP_ALARM, { periodInMinutes: 0.5 });
+  };
+  var job = (chrome.alarms.get
+    ? chrome.alarms.get(S.STARTUP_ALARM).then(function (existing) {
+        return existing ? null : create();
+      })
+    : create());
+  job.catch(function () { startupAlarmArmed = false; });
+}
+
+function clearStartupAlarm() {
+  startupAlarmArmed = false;
+  return chrome.alarms.clear(S.STARTUP_ALARM);
 }
 
 function runStartupSweep() {
@@ -243,16 +275,15 @@ function runStartupSweep() {
       var state = results[0];
       var cfg = state.hibernate;
       if (!state.startup || !cfg.enabled || !cfg.startupDiscard) {
-        return chrome.alarms.clear(S.STARTUP_ALARM);
+        return clearStartupAlarm();
       }
       var age = Date.now() - state.startup.at;
       if (age >= S.STARTUP_WINDOW_MS) {
         return S.clearStartupPending()
-          .then(function () { return chrome.alarms.clear(S.STARTUP_ALARM); });
+          .then(function () { return clearStartupAlarm(); });
       }
       /* Alarm backup (30s floor) in case this worker dies mid-window. */
-      chrome.alarms.create(S.STARTUP_ALARM, { periodInMinutes: 0.5 })
-        .catch(function () {});
+      ensureStartupAlarm();
       if (!results[1]) {
         /* Permission not granted: keep the window; the popup prompts to
          * enable Tabs & RAM, and permissions.onAdded re-runs the sweep. */
@@ -282,10 +313,21 @@ function beginStartupWindow() {
     .then(function () { scheduleStartupSweep(0); });
 }
 
-chrome.runtime.onInstalled.addListener(function () {
+chrome.runtime.onInstalled.addListener(function (details) {
+  var reason = details && details.reason;
   S.ensureDefaults()
     .then(reconcile)
-    .then(detectBrowserSessionStart)
+    .then(function () {
+      /* Install/update mid-session is not a browser start: marking a
+       * startup window here would discard the user's inactive tabs
+       * after the grace period. Record the session/version instead;
+       * a genuine launch still arrives via onStartup / first wake. */
+      if (reason === 'install' || reason === 'update' ||
+          reason === 'chrome_update') {
+        return markSessionSeen().then(resumeStartupWindow);
+      }
+      return detectBrowserSessionStart(true);
+    })
     .catch(function (err) { S.recordError(null, errorMessage(err)); });
 });
 
@@ -304,23 +346,65 @@ chrome.runtime.onStartup.addListener(function () {
  * Mid-session updates keep the marker, so they never trigger a sweep;
  * and the sweep itself still requires hibernation + startup-discard on
  * plus the tabs permission, with grace + used-tab protection. */
-function detectBrowserSessionStart() {
-  if (!chrome.storage.session) return beginStartupWindow();
-  return chrome.storage.session.get('orbitSessionSeen').then(function (got) {
-    if (got && got.orbitSessionSeen) {
-      /* Same browser session: only resume a window already in flight
-       * (worker was terminated mid-sweep). */
-      return S.loadState().then(function (state) {
-        if (state.startup &&
-            Date.now() - state.startup.at < S.STARTUP_WINDOW_MS) {
-          scheduleStartupSweep(0);
-        }
-        return null;
-      });
+var sessionDetectPromise = null;
+
+function currentVersion() {
+  try {
+    var manifest = chrome.runtime.getManifest();
+    return manifest && manifest.version ? String(manifest.version) : '';
+  } catch (err) { return ''; }
+}
+
+function markSessionSeen() {
+  var jobs = [];
+  if (chrome.storage.session) {
+    jobs.push(chrome.storage.session
+      .set({ orbitSessionSeen: Date.now() }).catch(function () {}));
+  }
+  var payload = {};
+  payload[S.SEEN_VERSION_KEY] = currentVersion();
+  jobs.push(chrome.storage.local.set(payload).catch(function () {}));
+  return Promise.all(jobs);
+}
+
+function resumeStartupWindow() {
+  return S.loadState().then(function (state) {
+    if (state.startup &&
+        Date.now() - state.startup.at < S.STARTUP_WINDOW_MS) {
+      scheduleStartupSweep(0);
     }
-    return chrome.storage.session.set({ orbitSessionSeen: Date.now() })
-      .then(beginStartupWindow);
-  }).catch(function () { return beginStartupWindow(); });
+    return null;
+  });
+}
+
+function detectBrowserSessionStart(force) {
+  if (sessionDetectPromise && !force) return sessionDetectPromise;
+  sessionDetectPromise = (function () {
+    if (!chrome.storage.session) return beginStartupWindow();
+    return chrome.storage.session.get('orbitSessionSeen')
+      .then(function (got) {
+        if (got && got.orbitSessionSeen) {
+          /* Same browser session: only resume a window already in
+           * flight (worker was terminated mid-sweep). */
+          return markSessionSeen().then(resumeStartupWindow);
+        }
+        return chrome.storage.local.get(S.SEEN_VERSION_KEY)
+          .then(function (seen) {
+            var seenVersion = seen ? seen[S.SEEN_VERSION_KEY] : null;
+            if (seenVersion !== currentVersion()) {
+              /* First wake of a new/updated Orbit version with no
+               * session marker: install/update mid-session looks
+               * exactly like this, so do not discard anything. The
+               * next genuine browser start sweeps normally (and
+               * onStartup, when it fires, sweeps this launch too). */
+              return markSessionSeen().then(resumeStartupWindow);
+            }
+            return markSessionSeen().then(beginStartupWindow);
+          });
+      })
+      .catch(function () { return beginStartupWindow(); });
+  })();
+  return sessionDetectPromise;
 }
 
 chrome.management.onEnabled.addListener(function (info) {
@@ -366,7 +450,15 @@ function hibernatePeriodMinutes(cfg) {
 /* Keep the periodic check alarm in step with the settings: created only
  * while hibernation is enabled AND the tabs permission is granted, period
  * min(configured minutes, 5), or 1 minute in Aggressive mode, so */
+var syncHibernateQueue = Promise.resolve();
 function syncHibernateAlarm() {
+  var run = syncHibernateQueue.then(
+    syncHibernateAlarmImpl, syncHibernateAlarmImpl);
+  syncHibernateQueue = run.then(function () {}, function () {});
+  return run;
+}
+
+function syncHibernateAlarmImpl() {
   return Promise.all([S.loadState(), S.hasOptionalPermissions(['tabs'])])
     .then(function (results) {
       var cfg = results[0].hibernate;
@@ -379,7 +471,7 @@ function syncHibernateAlarm() {
       if (!cfg.enabled) {
         return Promise.all([
           chrome.alarms.clear(S.HIBERNATE_ALARM),
-          chrome.alarms.clear(S.STARTUP_ALARM)
+          clearStartupAlarm()
         ]);
       }
       if (!results[1]) {
@@ -392,7 +484,11 @@ function syncHibernateAlarm() {
         delayInMinutes: hibernatePeriodMinutes(cfg)
       });
     })
-    .catch(function () {});
+    .catch(function () {
+      /* Do not keep the signature of a failed alarm write: the next
+       * sync must retry instead of believing the alarm exists. */
+      hibernateSignature = null;
+    });
 }
 
 function seedTabActivity() {
@@ -453,7 +549,7 @@ function registerTabListeners() {
 if (chrome.permissions && chrome.permissions.onAdded) {
   chrome.permissions.onAdded.addListener(function () {
     registerTabListeners();
-detectBrowserSessionStart().catch(function () {});
+detectBrowserSessionStart(true).catch(function () {});
     hibernateSignature = null;
     syncHibernateAlarm().then(seedTabActivity)
       .then(function () { scheduleStartupSweep(0); });
@@ -479,6 +575,12 @@ chrome.storage.onChanged.addListener(function (changes, area) {
 });
 
 registerTabListeners();
+
+/* First wake of this worker instance: if this is also the first Orbit
+ * wake of the browser session (no session marker), begin the startup
+ * window even when onStartup never fired (component/unpacked loads).
+ * Mid-session worker restarts see the marker and only resume. */
+detectBrowserSessionStart().catch(function () {});
 
 chrome.alarms.onAlarm.addListener(function (alarm) {
   if (alarm && alarm.name === S.STARTUP_ALARM) {
